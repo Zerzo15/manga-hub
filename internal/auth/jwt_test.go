@@ -111,3 +111,10 @@ func TestValidateTokenRejectsNonPositiveUserID(t *testing.T) {
 		t.Fatal("expected non-positive user ID to fail validation")
 	}
 }
+
+func TestNewJWTServiceRejectsMissingSecret(t *testing.T) {
+	t.Setenv("JWT_SECRET", "")
+	if _, err := NewJWTService(); err == nil {
+		t.Fatal("expected missing JWT_SECRET to fail")
+	}
+}

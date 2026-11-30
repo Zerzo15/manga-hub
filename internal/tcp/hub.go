@@ -38,7 +38,7 @@ type ProgressEvent struct {
 	Version        int    `json:"version"`
 }
 
-//take the port number as the parameter (ex ":9090")
+// take the port number as the parameter (ex ":9090")
 func NewServer(listenAddr string, jwtService *auth.JWTService) *Server {
 	return &Server{
 		listenAddr: listenAddr,
@@ -46,6 +46,20 @@ func NewServer(listenAddr string, jwtService *auth.JWTService) *Server {
 		clients:    map[int64]map[*Client]bool{},
 		jwtService: jwtService,
 	}
+}
+
+func (s *Server) Stop() error {
+	select {
+	case <-s.quitch:
+		return nil
+	default:
+		close(s.quitch)
+	}
+
+	if s.ln != nil {
+		return s.ln.Close()
+	}
+	return nil
 }
 
 func (s *Server) Start() error {
@@ -65,7 +79,7 @@ func (s *Server) Start() error {
 	return nil
 }
 
-//handling connection
+// handling connection
 func (s *Server) acceptLoop() {
 	for {
 		conn, err := s.ln.Accept()
@@ -117,8 +131,8 @@ func (s *Server) readLoop(conn net.Conn) {
 
 	scanner := bufio.NewScanner(conn)
 
-	//give the client 60 second window to enter an authentication
-	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+	// Give the client 10 seconds to send the authentication message.
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return
 	}
 
@@ -128,13 +142,13 @@ func (s *Server) readLoop(conn net.Conn) {
 
 	var auth AuthMessage
 	if err := json.Unmarshal(scanner.Bytes(), &auth); err != nil || auth.Type != "auth" {
-		conn.Write([]byte(`{"type":"error","message":"required auth"}` + "\n"))
+		_ = client.WriteMessage([]byte(`{"type":"error","message":"required auth"}` + "\n"))
 		return
 	}
 
 	userID, err := s.validateJWT(auth.Token)
 	if err != nil {
-		conn.Write([]byte(`{"type":"error","message":"invalid token"}` + "\n"))
+		_ = client.WriteMessage([]byte(`{"type":"error","message":"invalid token"}` + "\n"))
 		return
 	}
 
@@ -159,7 +173,7 @@ func (s *Server) readLoop(conn net.Conn) {
 	}
 }
 
-//guarantee one go routine write to one connection at a time
+// guarantee one go routine write to one connection at a time
 func (c *Client) WriteMessage(payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -187,7 +201,11 @@ func (s *Server) BroadcastProgress(userID, mangaID int64, chap, version int) {
 
 	s.mu.RLock()
 
-	userClients := s.clients[userID]
+	userClients, ok := s.clients[userID]
+	if !ok {
+		s.mu.RUnlock()
+		return
+	}
 	clients := make([]*Client, 0, len(userClients))
 
 	for client := range userClients {

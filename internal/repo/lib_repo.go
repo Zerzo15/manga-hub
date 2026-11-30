@@ -6,15 +6,15 @@ import (
 )
 
 type LibraryRepository struct {
-	db *sql.DB	
+	db *sql.DB
 }
 
 func NewLibraryRepo(db *sql.DB) *LibraryRepository {
 	return &LibraryRepository{db: db}
 }
 
-func(r *LibraryRepository) Create(userID, mangaID int64, status string) (int64, error) {
-	res, err := r.db.Exec("INSERT INTO user_library (user_id, manga_id, status, current_chap, version) VALUES (?, ?, ?, 0, 1)", userID, mangaID, status,)
+func (r *LibraryRepository) Create(userID, mangaID int64, status string) (int64, error) {
+	res, err := r.db.Exec("INSERT INTO user_library (user_id, manga_id, status, current_chap, version) VALUES (?, ?, ?, 0, 1)", userID, mangaID, status)
 	if err != nil {
 		return 0, err
 	}
@@ -22,8 +22,13 @@ func(r *LibraryRepository) Create(userID, mangaID int64, status string) (int64, 
 	return res.LastInsertId()
 }
 
-func(r *LibraryRepository) GetLibrary(userID int64) ([]models.LibraryItem, error) {
-	rows, err := r.db.Query("SELECT manga_id, status, current_chap, version FROM user_library WHERE user_id=?", userID)
+func (r *LibraryRepository) GetLibrary(userID int64) ([]models.LibraryItem, error) {
+	rows, err := r.db.Query(`
+		SELECT manga_id, status, current_chap, version
+		FROM user_library
+		WHERE user_id = ?
+		ORDER BY updated_at DESC, manga_id ASC
+	`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +36,7 @@ func(r *LibraryRepository) GetLibrary(userID int64) ([]models.LibraryItem, error
 
 	var items []models.LibraryItem
 	for rows.Next() {
-		var item models.LibraryItem 
+		var item models.LibraryItem
 		err := rows.Scan(
 			&item.MangaID, &item.Status, &item.CurrentChapter, &item.Version)
 		if err != nil {
@@ -47,7 +52,7 @@ func(r *LibraryRepository) GetLibrary(userID int64) ([]models.LibraryItem, error
 	return items, nil
 }
 
-func(r *LibraryRepository) ExistsByUserIDAndMangaID(userID, mangaID int64) (bool, error) {
+func (r *LibraryRepository) ExistsByUserIDAndMangaID(userID, mangaID int64) (bool, error) {
 	var exists bool
 
 	err := r.db.QueryRow(` 
@@ -64,10 +69,10 @@ func(r *LibraryRepository) ExistsByUserIDAndMangaID(userID, mangaID int64) (bool
 	return exists, nil
 }
 
-//transactional update to handle multiple query happen at the same time 
-//trying to change the data
-func(r *LibraryRepository) UpdateProgress(userID, mangaID int64, chap int) (int, error) {
-	tx, err := r.db.Begin() 
+// transactional update to handle multiple query happen at the same time
+// trying to change the data
+func (r *LibraryRepository) UpdateProgress(userID, mangaID int64, chap int) (int, error) {
+	tx, err := r.db.Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -83,12 +88,15 @@ func(r *LibraryRepository) UpdateProgress(userID, mangaID int64, chap int) (int,
 		return 0, err
 	}
 
-	rowAffected, _ := res.RowsAffected()
+	rowAffected, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
 	if rowAffected == 0 {
 		return 0, sql.ErrNoRows
 	}
 
-	var newVersion int 
+	var newVersion int
 	err = tx.QueryRow("SELECT version FROM user_library WHERE user_id = ? AND manga_id = ?", userID, mangaID).
 		Scan(&newVersion)
 	if err != nil {
@@ -102,16 +110,19 @@ func(r *LibraryRepository) UpdateProgress(userID, mangaID int64, chap int) (int,
 	return newVersion, nil
 }
 
-func(r *LibraryRepository) DeleteManga(userID, mangaID int64) error {
+func (r *LibraryRepository) DeleteManga(userID, mangaID int64) error {
 	res, err := r.db.Exec(`
 		DELETE FROM user_library 
-		WHERE user_id = ? AND manga_id = ?`, 
+		WHERE user_id = ? AND manga_id = ?`,
 		userID, mangaID)
 	if err != nil {
 		return err
 	}
 
-	rowAffected, _ := res.RowsAffected()
+	rowAffected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if rowAffected == 0 {
 		return sql.ErrNoRows
 	}

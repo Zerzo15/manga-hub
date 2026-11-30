@@ -14,28 +14,30 @@ import (
 )
 
 type TUI struct {
-	app          *tview.Application
-	client       *APIClient
-	tcpAddr      string
-	rootPages    *tview.Pages
-	contentPages *tview.Pages
-	statusBar    *tview.TextView
-	navBar       *tview.TextView
-	libraryTable *tview.Table
-	username     string
-	tcpConnected bool
+	app           *tview.Application
+	client        *APIClient
+	tcpAddr       string
+	rootPages     *tview.Pages
+	contentPages  *tview.Pages
+	authStatusBar *tview.TextView
+	mainStatusBar *tview.TextView
+	navBar        *tview.TextView
+	libraryTable  *tview.Table
+	username      string
+	tcpConnected  bool
 }
 
 func NewTUI(client *APIClient, tcpAddr string) *TUI {
 	ui := &TUI{
-		app:          tview.NewApplication(),
-		client:       client,
-		tcpAddr:      tcpAddr,
-		rootPages:    tview.NewPages(),
-		contentPages: tview.NewPages(),
-		statusBar:    tview.NewTextView().SetDynamicColors(true),
-		navBar:       tview.NewTextView().SetDynamicColors(true),
-		libraryTable: tview.NewTable().SetBorders(true).SetSelectable(true, false),
+		app:           tview.NewApplication(),
+		client:        client,
+		tcpAddr:       tcpAddr,
+		rootPages:     tview.NewPages(),
+		contentPages:  tview.NewPages(),
+		authStatusBar: tview.NewTextView().SetDynamicColors(true),
+		mainStatusBar: tview.NewTextView().SetDynamicColors(true),
+		navBar:        tview.NewTextView().SetDynamicColors(true),
+		libraryTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 	}
 	ui.setupUI()
 	return ui
@@ -47,12 +49,19 @@ func (ui *TUI) Run() error {
 
 func (ui *TUI) setStatus(msg string) {
 	ui.app.QueueUpdateDraw(func() {
-		ui.statusBar.SetText(" " + msg)
+		ui.mainStatusBar.SetText(" " + msg)
+	})
+}
+
+func (ui *TUI) setAuthStatus(msg string) {
+	ui.app.QueueUpdateDraw(func() {
+		ui.authStatusBar.SetText(" " + msg)
 	})
 }
 
 func (ui *TUI) setupUI() {
-	ui.statusBar.SetText(" Welcome to MangaHub - Please log in or register")
+	ui.authStatusBar.SetText(" Welcome to MangaHub - Please log in or register")
+	ui.mainStatusBar.SetText(" Not connected")
 
 	var usernameInput, passwordInput string
 	authForm := tview.NewForm().
@@ -60,13 +69,13 @@ func (ui *TUI) setupUI() {
 		AddPasswordField("Password", "", 24, '*', func(t string) { passwordInput = t }).
 		AddButton("Login", func() {
 			if usernameInput == "" || passwordInput == "" {
-				ui.statusBar.SetText(" [red]Username and password are required")
+				ui.authStatusBar.SetText(" [red]Username and password are required")
 				return
 			}
-			ui.statusBar.SetText(" [yellow]Logging in...")
+			ui.authStatusBar.SetText(" [yellow]Logging in...")
 			go func(u, p string) {
 				if err := ui.client.Login(u, p); err != nil {
-					ui.setStatus("[red]Login failed: " + err.Error())
+					ui.setAuthStatus("[red]Login failed: " + err.Error())
 					return
 				}
 				ui.onAuthSuccess(u)
@@ -74,13 +83,13 @@ func (ui *TUI) setupUI() {
 		}).
 		AddButton("Register", func() {
 			if usernameInput == "" || passwordInput == "" {
-				ui.statusBar.SetText(" [red]Username and password are required")
+				ui.authStatusBar.SetText(" [red]Username and password are required")
 				return
 			}
-			ui.statusBar.SetText(" [yellow]Registering...")
+			ui.authStatusBar.SetText(" [yellow]Registering...")
 			go func(u, p string) {
 				if err := ui.client.Register(u, p); err != nil {
-					ui.setStatus("[red]Register failed: " + err.Error())
+					ui.setAuthStatus("[red]Register failed: " + err.Error())
 					return
 				}
 				ui.onAuthSuccess(u)
@@ -91,7 +100,7 @@ func (ui *TUI) setupUI() {
 
 	authContainer := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(authForm, 0, 1, true).
-		AddItem(ui.statusBar, 1, 0, false)
+		AddItem(ui.authStatusBar, 1, 0, false)
 
 	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog (Pending)  [yellow][3][-] Chat (Pending)  [yellow][4][-] Alerts (Pending)  [yellow][5][-] Status  [yellow][q][-] Quit")
 	ui.navBar.SetBorder(true).SetTitle(" MangaHub ")
@@ -105,7 +114,7 @@ func (ui *TUI) setupUI() {
 	mainLayout := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(ui.navBar, 3, 0, false).
 		AddItem(ui.contentPages, 0, 1, true).
-		AddItem(ui.statusBar, 1, 0, false)
+		AddItem(ui.mainStatusBar, 1, 0, false)
 
 	mainLayout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if _, isInput := ui.app.GetFocus().(*tview.InputField); isInput {
@@ -137,7 +146,7 @@ func (ui *TUI) onAuthSuccess(username string) {
 	ui.username = username
 	ui.app.QueueUpdateDraw(func() {
 		ui.rootPages.SwitchToPage("main")
-		ui.statusBar.SetText(fmt.Sprintf(" [green]Logged in as %s", username))
+		ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Logged in as %s", username))
 	})
 	go ui.refreshLibrary()
 	go ui.startTCPSync()
@@ -158,7 +167,7 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 		AddButton("Add Manga", func() {
 			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
 			if err != nil || mID <= 0 {
-				ui.statusBar.SetText(" [red]Enter a valid numeric Manga ID")
+				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
 			}
 			go func() {
@@ -173,12 +182,12 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 		AddButton("Update Chapter", func() {
 			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
 			if err != nil || mID <= 0 {
-				ui.statusBar.SetText(" [red]Enter a valid numeric Manga ID")
+				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
 			}
 			chap, err := strconv.Atoi(chapStr)
 			if err != nil || chap < 0 {
-				ui.statusBar.SetText(" [red]Enter a valid non-negative Chapter")
+				ui.mainStatusBar.SetText(" [red]Enter a valid non-negative Chapter")
 				return
 			}
 			go func() {
@@ -193,7 +202,7 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 		AddButton("Delete Manga", func() {
 			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
 			if err != nil || mID <= 0 {
-				ui.statusBar.SetText(" [red]Enter a valid numeric Manga ID")
+				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
 			}
 			go func() {
@@ -227,7 +236,7 @@ func (ui *TUI) refreshLibrary() {
 	items, err := ui.client.GetLibrary()
 	ui.app.QueueUpdateDraw(func() {
 		if err != nil {
-			ui.statusBar.SetText(" [red]Library error: " + err.Error())
+			ui.mainStatusBar.SetText(" [red]Library error: " + err.Error())
 			return
 		}
 		ui.libraryTable.Clear()
@@ -258,7 +267,7 @@ func (ui *TUI) buildPlaceholder(title, message string) tview.Primitive {
 func (ui *TUI) buildStatusScreen() tview.Primitive {
 	view := tview.NewTextView().SetDynamicColors(true)
 	view.SetBorder(true).SetTitle(" System Status ")
-	view.SetText("\n [yellow]Backend API[-]  http://localhost:8080\n [yellow]TCP Sync[-]     Connecting...")
+	view.SetText("\n [yellow]Backend API[-]  configured in TUI\n [yellow]TCP Sync[-]     Connecting...")
 	return view
 }
 
@@ -304,8 +313,10 @@ func (ui *TUI) startTCPSync() {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	ui.tcpConnected = true
-	ui.setStatus("[green]TCP sync connected")
+	ui.app.QueueUpdateDraw(func() {
+		ui.tcpConnected = true
+		ui.mainStatusBar.SetText(" [green]TCP sync connected")
+	})
 
 	var event struct {
 		Type           string `json:"type"`
@@ -323,6 +334,8 @@ func (ui *TUI) startTCPSync() {
 		}
 	}
 
-	ui.tcpConnected = false
-	ui.setStatus("[yellow]TCP sync disconnected")
+	ui.app.QueueUpdateDraw(func() {
+		ui.tcpConnected = false
+		ui.mainStatusBar.SetText(" [yellow]TCP sync disconnected")
+	})
 }

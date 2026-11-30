@@ -25,10 +25,24 @@ func NewLibraryHandler(libRepo *repo.LibraryRepository, tcpHub *tcp.Server) *Lib
 
 func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 	userID := c.GetInt64("user_id")
+	if userID <= 0 {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid authenticated user"})
+		return
+	}
 
 	var req models.AddLibraryRequest
-	if err := c.ShouldBind(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "manga_id and status is required"})
+		return
+	}
+
+	if req.MangaID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "manga_id must be positive"})
+		return
+	}
+
+	if req.Status != "reading" && req.Status != "plan_to_read" && req.Status != "completed" && req.Status != "dropped" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid library status"})
 		return
 	}
 
@@ -48,15 +62,20 @@ func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusCreated, gin.H{
-		"user_id":  userID,
-		"manga_id": req.MangaID,
-		"status":   req.Status,
+	c.JSON(http.StatusCreated, models.LibraryItem{
+		MangaID:        req.MangaID,
+		Status:         req.Status,
+		CurrentChapter: 0,
+		Version:        1,
 	})
 }
 
 func (h *LibraryHandler) GetLibrary(c *gin.Context) {
 	userID := c.GetInt64("user_id")
+	if userID <= 0 {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid authenticated user"})
+		return
+	}
 
 	items, err := h.libRepo.GetLibrary(userID)
 	if err != nil {
@@ -73,6 +92,10 @@ func (h *LibraryHandler) GetLibrary(c *gin.Context) {
 
 func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 	userID := c.GetInt64("user_id")
+	if userID <= 0 {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid authenticated user"})
+		return
+	}
 
 	mangaIDStr := c.Param("mangaId")
 	mangaID, err := strconv.ParseInt(mangaIDStr, 10, 64)
@@ -111,6 +134,10 @@ func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 
 func (h *LibraryHandler) DeleteManga(c *gin.Context) {
 	userID := c.GetInt64("user_id")
+	if userID <= 0 {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid authenticated user"})
+		return
+	}
 
 	mangaIDStr := c.Param("mangaId")
 	mangaID, err := strconv.ParseInt(mangaIDStr, 10, 64)
