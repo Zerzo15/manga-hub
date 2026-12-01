@@ -2,17 +2,48 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mangahub/internal/models"
 	"net/http"
 	"time"
 )
 
+type APIError struct {
+	Error string `json:"error"`
+}
+
 type APIClient struct {
 	BaseURL string
 	Token   string
 	Http    *http.Client
+}
+
+func (c *APIClient) newRequest(method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(context.Background(), method, c.BaseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+func responseError(resp *http.Response) error {
+	defer resp.Body.Close()
+
+	var apiErr APIError
+	if err := json.NewDecoder(resp.Body).Decode(&apiErr); err == nil && apiErr.Error != "" {
+		return fmt.Errorf("%s", apiErr.Error)
+	}
+	return fmt.Errorf("request failed with status code %d", resp.StatusCode)
 }
 
 func NewAPIClient(baseURL string) *APIClient {
@@ -23,20 +54,28 @@ func NewAPIClient(baseURL string) *APIClient {
 }
 
 func (c *APIClient) Register(username, password string) error {
-	body, _ := json.Marshal(models.AuthRequest{
+	body, err := json.Marshal(models.AuthRequest{
 		Username: username,
 		Password: password,
 	})
+	if err != nil {
+		return err
+	}
 
-	resp, err := c.Http.Post(c.BaseURL+"/api/auth/register", "application/json", bytes.NewBuffer(body))
+	req, err := c.newRequest("POST", "/api/auth/register", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := c.Http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("register error with status code: %v", resp.StatusCode)
+		return responseError(resp)
 	}
+	resp.Body.Close()
 
 	//automatically log the user in after the register
 	if err := c.Login(username, password); err != nil {
@@ -47,20 +86,26 @@ func (c *APIClient) Register(username, password string) error {
 }
 
 func (c *APIClient) Login(username, password string) error {
-	body, _ := json.Marshal(models.AuthRequest{
+	body, err := json.Marshal(models.AuthRequest{
 		Username: username,
 		Password: password,
 	})
+	if err != nil {
+		return err
+	}
 
-	//public route (doesnt need authentication) => doesnt need header
-	resp, err := c.Http.Post(c.BaseURL+"/api/auth/login", "application/json", bytes.NewBuffer(body))
+	req, err := c.newRequest("POST", "/api/auth/login", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := c.Http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("error login with status code: %v", resp.StatusCode)
+		return responseError(resp)
 	}
 
 	var res struct {
@@ -77,9 +122,10 @@ func (c *APIClient) Login(username, password string) error {
 }
 
 func (c *APIClient) GetLibrary() ([]models.LibraryItem, error) {
-	//NewRequest allow the attachment of headers
-	req, _ := http.NewRequest("GET", c.BaseURL+"/api/library", nil)
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req, err := c.newRequest("GET", "/api/library", nil)
+	if err != nil {
+		return nil, err
+	}
 
 	resp, err := c.Http.Do(req)
 	if err != nil {
@@ -88,7 +134,7 @@ func (c *APIClient) GetLibrary() ([]models.LibraryItem, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("error fetching library with status code %v", resp.StatusCode)
+		return nil, responseError(resp)
 	}
 
 	var items []models.LibraryItem
@@ -106,13 +152,10 @@ func (c *APIClient) AddToLibrary(mangaID int64, status string) (models.LibraryIt
 		return models.LibraryItem{}, err
 	}
 
-	req, err := http.NewRequest("POST", c.BaseURL+"/api/library", bytes.NewBuffer(body))
+	req, err := c.newRequest("POST", "/api/library", bytes.NewReader(body))
 	if err != nil {
 		return models.LibraryItem{}, err
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.Http.Do(req)
 	if err != nil {
@@ -121,7 +164,7 @@ func (c *APIClient) AddToLibrary(mangaID int64, status string) (models.LibraryIt
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
-		return models.LibraryItem{}, fmt.Errorf("error add manga with status code %v", resp.StatusCode)
+		return models.LibraryItem{}, responseError(resp)
 	}
 
 	var res models.LibraryItem
@@ -138,15 +181,10 @@ func (c *APIClient) UpdateProgress(mangaID int64, currChap int) (models.LibraryI
 		return models.LibraryItem{}, err
 	}
 
-	url := fmt.Sprintf("%v/api/library/%v/progress", c.BaseURL, mangaID)
-
-	req, err := http.NewRequest("PUT", url, bytes.NewBuffer(body))
+	req, err := c.newRequest("PUT", fmt.Sprintf("/api/library/%v/progress", mangaID), bytes.NewReader(body))
 	if err != nil {
 		return models.LibraryItem{}, err
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.Http.Do(req)
 	if err != nil {
@@ -155,7 +193,7 @@ func (c *APIClient) UpdateProgress(mangaID int64, currChap int) (models.LibraryI
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return models.LibraryItem{}, fmt.Errorf("update chapter error with status code %v", resp.StatusCode)
+		return models.LibraryItem{}, responseError(resp)
 	}
 
 	var res models.LibraryItem
@@ -165,14 +203,10 @@ func (c *APIClient) UpdateProgress(mangaID int64, currChap int) (models.LibraryI
 }
 
 func (c *APIClient) DeleteManga(mangaID int64) error {
-	url := fmt.Sprintf("%v/api/library/%v", c.BaseURL, mangaID)
-
-	req, err := http.NewRequest("DELETE", url, nil)
+	req, err := c.newRequest("DELETE", fmt.Sprintf("/api/library/%v", mangaID), nil)
 	if err != nil {
 		return err
 	}
-
-	req.Header.Set("Authorization", "Bearer "+c.Token)
 
 	resp, err := c.Http.Do(req)
 	if err != nil {
@@ -181,7 +215,7 @@ func (c *APIClient) DeleteManga(mangaID int64) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("delete error with status code %v", resp.StatusCode)
+		return responseError(resp)
 	}
 
 	//delete sucessful

@@ -10,10 +10,17 @@ import (
 	"os"
 
 	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
 	_ "modernc.org/sqlite"
 )
 
 func main() {
+	// Load variables from the project .env file when it exists.
+	// Existing environment variables take precedence over .env values.
+	if err := godotenv.Load(); err != nil {
+		fmt.Println("No .env file loaded, using existing environment variables")
+	}
+
 	jwtService, err := auth.NewJWTService()
 	if err != nil {
 		fmt.Println("JWT configuration error:", err)
@@ -32,6 +39,16 @@ func main() {
 	}
 
 	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		fmt.Println("Error connecting to database:", err)
+		return
+	}
+
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		fmt.Println("Error enabling foreign keys:", err)
+		return
+	}
 
 	tcpServer := tcp.NewServer(":9090", jwtService)
 
