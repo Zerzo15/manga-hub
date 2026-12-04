@@ -2,7 +2,13 @@ package catalog
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
+)
+
+var (
+	ErrInvalidChapters = errors.New("invalid number of chapters")
 )
 
 type Manga struct {
@@ -107,4 +113,79 @@ var seedData = []Manga{
 	{Title: "Chainsaw Man", Author: "Tatsuki Fujimoto", Genres: "Action,Dark Fantasy", Status: "Ongoing", TotalChapters: 180, Description: "A debt-ridden teen merges with his chainsaw devil dog to hunt devils."},
 	{Title: "Jujutsu Kaisen", Author: "Gege Akutami", Genres: "Action,Fantasy", Status: "Completed", TotalChapters: 271, Description: "A high schooler swallows a cursed finger and joins jujutsu sorcerers."},
 	{Title: "Spy x Family", Author: "Tatsuya Endo", Genres: "Comedy,Action", Status: "Ongoing", TotalChapters: 105, Description: "A spy, an assassin, and a telepath form a fake family for a secret mission."},
+}
+
+func (r *CatalogRepository) Search(query string) ([]Manga, error) {
+	q := strings.TrimSpace(query)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+
+	// query empty --> return all
+	if q == "" {
+		rows, err = r.db.Query(`
+			SELECT id, title, author, genres, status, total_chapters, description
+			FROM manga ORDER BY id ASC
+		`)
+	} else { // query not empty --> search
+		pattern := "%" + q + "%"
+		rows, err = r.db.Query(`
+			SELECT id, title, author, genres, status, total_chapters, description
+			FROM manga
+			WHERE title LIKE ? OR author LIKE ? OR genres LIKE ?
+			ORDER BY id ASC
+		`, pattern, pattern, pattern)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []Manga
+	for rows.Next() {
+		var m Manga
+		if err := rows.Scan(&m.ID, &m.Title, &m.Author, &m.Genres, &m.Status, &m.TotalChapters, &m.Description); err != nil {
+			return nil, err
+		}
+		items = append(items, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, rows.Err()
+
+}
+
+func (r *CatalogRepository) GetByID(id int64) (*Manga, error) {
+	var m Manga
+	err := r.db.QueryRow(`
+		SELECT id, title, author, genres, status, total_chapters, description
+		FROM manga WHERE id = ?
+	`, id).Scan(&m.ID, &m.Title, &m.Author, &m.Genres, &m.Status, &m.TotalChapters, &m.Description)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (r *CatalogRepository) UpdateChapters(id int64, totalChapters int) (*Manga, error) {
+	if totalChapters < 0 {
+		return nil, ErrInvalidChapters
+	}
+
+	res, err := r.db.Exec(`UPDATE manga SET total_chapters = ? WHERE id = ?`, totalChapters, id)
+	if err != nil {
+		return nil, err
+	}
+
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if rowsAffected == 0 {
+		return nil, sql.ErrNoRows
+	}
+
+	return r.GetByID(id)
 }
