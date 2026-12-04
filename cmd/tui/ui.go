@@ -135,7 +135,7 @@ func (ui *TUI) setupUI() {
 		case 'q', 'Q':
 			ui.app.Stop()
 		}
-		return nil
+		return event
 	})
 
 	ui.rootPages.AddPage("auth", authContainer, true, true)

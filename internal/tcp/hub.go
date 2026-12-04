@@ -131,8 +131,8 @@ func (s *Server) readLoop(conn net.Conn) {
 
 	scanner := bufio.NewScanner(conn)
 
-	// Give the client 10 seconds to send the authentication message.
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	// Give the client 30 seconds to send the authentication message.
+	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return
 	}
 
