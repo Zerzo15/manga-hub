@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"mangahub/internal/catalog"
+	"mangahub/internal/repo"
 	pb "mangahub/proto"
 
 	"google.golang.org/grpc"
@@ -28,14 +29,14 @@ func main() {
 	}
 	defer db.Close()
 
-	repo := catalog.NewCatalogRepo(db)
+	catalogRepo := repo.NewCatalogRepo(db)
 
-	if err := repo.InitSchema(); err != nil {
+	if err := catalogRepo.InitSchema(); err != nil {
 		fmt.Println("Error initializing schema:", err)
 		return
 	}
 
-	if err := repo.SeedIfEmpty(); err != nil {
+	if err := catalogRepo.SeedIfEmpty(); err != nil {
 		fmt.Println("Error seeding catalog:", err)
 		return
 	}
@@ -52,7 +53,7 @@ func main() {
 	}
 
 	grpcServer := grpc.NewServer()
-	pb.RegisterCatalogServiceServer(grpcServer, catalog.NewServer(repo))
+	pb.RegisterCatalogServiceServer(grpcServer, catalog.NewServer(catalogRepo))
 
 	go func() {
 		sigCh := make(chan os.Signal, 1)

@@ -297,7 +297,11 @@ func (ui *TUI) startTCPSync() {
 
 	scanner := bufio.NewScanner(conn)
 	if !scanner.Scan() {
-		ui.setStatus("[red]TCP sync disconnected")
+		if err := scanner.Err(); err != nil {
+			ui.setStatus("[red]TCP sync error: " + err.Error())
+		} else {
+			ui.setStatus("[red]TCP sync disconnected")
+		}
 		return
 	}
 	var authResponse struct {
@@ -332,6 +336,10 @@ func (ui *TUI) startTCPSync() {
 			ui.setStatus(fmt.Sprintf("[green]Progress synced: Manga #%d Chapter %d (v%d)", event.MangaID, event.CurrentChapter, event.Version))
 			ui.refreshLibrary()
 		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		ui.setStatus("[red]TCP sync error: " + err.Error())
 	}
 
 	ui.app.QueueUpdateDraw(func() {

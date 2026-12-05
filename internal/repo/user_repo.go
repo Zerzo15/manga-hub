@@ -6,7 +6,7 @@ import (
 )
 
 type UserRepository struct {
-	db *sql.DB	
+	db *sql.DB
 }
 
 func NewUserRepo(db *sql.DB) *UserRepository {
@@ -34,7 +34,7 @@ func (r *UserRepository) ExistsByName(username string) (bool, error) {
 			return false, nil
 		}
 
-		//no user found and something is wrong with the database 
+		//no user found and something is wrong with the database
 		return false, err
 	}
 
@@ -49,7 +49,7 @@ func (r *UserRepository) GetByUsername(username string) (*models.User, error) {
 		Scan(&user.ID, &user.Password)
 	if err != nil {
 		return nil, err
-	}	
+	}
 
 	return user, nil
 }

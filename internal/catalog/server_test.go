@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"mangahub/internal/repo"
 	pb "mangahub/proto"
 
 	"google.golang.org/grpc"
@@ -25,17 +26,17 @@ func setupTestCatalogGRPC(t *testing.T) (pb.CatalogServiceClient, func()) {
 		t.Fatalf("open sqlite memory db: %v", err)
 	}
 
-	repo := NewCatalogRepo(db)
-	if err := repo.InitSchema(); err != nil {
+	catalogRepo := repo.NewCatalogRepo(db)
+	if err := catalogRepo.InitSchema(); err != nil {
 		t.Fatalf("init schema: %v", err)
 	}
-	if err := repo.SeedIfEmpty(); err != nil {
+	if err := catalogRepo.SeedIfEmpty(); err != nil {
 		t.Fatalf("seed db: %v", err)
 	}
 
 	lis := bufconn.Listen(1024 * 1024)
 	grpcServer := grpc.NewServer()
-	pb.RegisterCatalogServiceServer(grpcServer, NewServer(repo))
+	pb.RegisterCatalogServiceServer(grpcServer, NewServer(catalogRepo))
 
 	go func() {
 		_ = grpcServer.Serve(lis)
@@ -69,15 +70,15 @@ func TestSeedCountAndGenres(t *testing.T) {
 	}
 	defer db.Close()
 
-	repo := NewCatalogRepo(db)
-	if err := repo.InitSchema(); err != nil {
+	catalogRepo := repo.NewCatalogRepo(db)
+	if err := catalogRepo.InitSchema(); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SeedIfEmpty(); err != nil {
+	if err := catalogRepo.SeedIfEmpty(); err != nil {
 		t.Fatal(err)
 	}
 
-	items, err := repo.Search("")
+	items, err := catalogRepo.Search("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,15 +100,67 @@ func TestSeedCountAndGenres(t *testing.T) {
 	}
 
 	// Second call must not duplicate rows
-	if err := repo.SeedIfEmpty(); err != nil {
+	if err := catalogRepo.SeedIfEmpty(); err != nil {
 		t.Fatal(err)
 	}
-	itemsAfter, err := repo.Search("")
+	itemsAfter, err := catalogRepo.Search("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(itemsAfter) != len(items) {
 		t.Fatalf("expected idempotent seed count %d, got %d", len(items), len(itemsAfter))
+	}
+}
+
+func TestInitSchemaMigratesLegacyCatalogColumns(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	_, err = db.Exec(`
+		CREATE TABLE manga (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			title TEXT NOT NULL,
+			author TEXT NOT NULL,
+			genre TEXT NOT NULL,
+			status TEXT NOT NULL,
+			total_chap INTEGER NOT NULL DEFAULT 0,
+			description TEXT
+		);
+		INSERT INTO manga (title, author, genre, status, total_chap, description)
+		VALUES ('Existing Manga', 'Existing Author', 'Drama', 'Completed', 12, 'Existing description');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	catalogRepo := repo.NewCatalogRepo(db)
+	if err := catalogRepo.InitSchema(); err != nil {
+		t.Fatalf("migrate legacy schema: %v", err)
+	}
+
+	existing, err := catalogRepo.GetByID(1)
+	if err != nil {
+		t.Fatalf("read migrated manga: %v", err)
+	}
+	if existing.Genres != "Drama" || existing.TotalChapters != 12 {
+		t.Fatalf("legacy data was not preserved: %+v", existing)
+	}
+
+	if _, err := db.Exec("DELETE FROM manga"); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalogRepo.SeedIfEmpty(); err != nil {
+		t.Fatalf("seed migrated schema: %v", err)
+	}
+	items, err := catalogRepo.Search("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) < 30 {
+		t.Fatalf("expected migrated schema to accept seed data, got %d manga", len(items))
 	}
 }
 
