@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"mangahub/internal/auth"
+	"mangahub/internal/catalog"
 	"mangahub/internal/handler"
 	"mangahub/internal/repo"
 	"mangahub/internal/tcp"
@@ -65,6 +66,20 @@ func main() {
 	authHandler := handler.NewAuthHandler(userRepo, jwtService)
 	libHandler := handler.NewLibraryHandler(libRepo, tcpServer)
 
+	catalogAddr := os.Getenv("CATALOG_GRPC_ADDR")
+	if catalogAddr == "" {
+		catalogAddr = "localhost:9092"
+	}
+
+	catalogClient, err := catalog.NewClient(catalogAddr)
+	if err != nil {
+		fmt.Println("Catalog client error:", err)
+		return
+	}
+	defer catalogClient.Close()
+
+	catalogHandler := handler.NewCatalogHandler(catalogClient)
+
 	var version string
 	err = db.QueryRow("SELECT sqlite_version()").Scan(&version)
 	if err != nil {
@@ -120,6 +135,9 @@ func main() {
 		api.POST("/library", libHandler.AddToLibrary)
 		api.PUT("/library/:mangaId/progress", libHandler.UpdateProgress)
 		api.DELETE("/library/:mangaId", libHandler.DeleteManga)
+		
+		api.GET("/catalog/search", catalogHandler.SearchManga)
+		api.GET("/catalog/:id", catalogHandler.GetManga)
 	}
 
 	fmt.Println("Starting Gin on port 8080")
