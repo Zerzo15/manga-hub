@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"mangahub/internal/models"
 	"net"
 	"strconv"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
+
+var libraryStatusOptions = []string{"reading", "plan_to_read", "completed", "dropped"}
 
 type TUI struct {
 	app           *tview.Application
@@ -23,6 +26,11 @@ type TUI struct {
 	mainStatusBar *tview.TextView
 	navBar        *tview.TextView
 	libraryTable  *tview.Table
+	catalogTable  *tview.Table
+	catalogDetail *tview.TextView
+	catalogItems  []models.Manga
+	selectedManga *models.Manga
+	catalogQuery  string
 	username      string
 	tcpConnected  bool
 }
@@ -38,6 +46,8 @@ func NewTUI(client *APIClient, tcpAddr string) *TUI {
 		mainStatusBar: tview.NewTextView().SetDynamicColors(true),
 		navBar:        tview.NewTextView().SetDynamicColors(true),
 		libraryTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
+		catalogTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
+		catalogDetail: tview.NewTextView().SetDynamicColors(true).SetWordWrap(true),
 	}
 	ui.setupUI()
 	return ui
@@ -102,11 +112,11 @@ func (ui *TUI) setupUI() {
 		AddItem(authForm, 0, 1, true).
 		AddItem(ui.authStatusBar, 1, 0, false)
 
-	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog (Pending)  [yellow][3][-] Chat (Pending)  [yellow][4][-] Alerts (Pending)  [yellow][5][-] Status  [yellow][q][-] Quit")
+	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog  [yellow][3][-] Chat (Pending)  [yellow][4][-] Alerts (Pending)  [yellow][5][-] Status  [yellow][q][-] Quit")
 	ui.navBar.SetBorder(true).SetTitle(" MangaHub ")
 
 	ui.contentPages.AddPage("library", ui.buildLibraryScreen(), true, true)
-	ui.contentPages.AddPage("catalog", ui.buildPlaceholder("Manga Catalog", "Waiting for gRPC Catalog Service (port 9092)..."), true, false)
+	ui.contentPages.AddPage("catalog", ui.buildCatalogScreen(), true, false)
 	ui.contentPages.AddPage("chat", ui.buildPlaceholder("Discussion Rooms", "Waiting for WebSocket Hub (/ws)..."), true, false)
 	ui.contentPages.AddPage("notifications", ui.buildPlaceholder("Chapter Notifications", "Waiting for UDP Listener (port 9091)..."), true, false)
 	ui.contentPages.AddPage("status", ui.buildStatusScreen(), true, false)
@@ -126,6 +136,7 @@ func (ui *TUI) setupUI() {
 			go ui.refreshLibrary()
 		case '2':
 			ui.contentPages.SwitchToPage("catalog")
+			go ui.refreshCatalog(ui.catalogQuery)
 		case '3':
 			ui.contentPages.SwitchToPage("chat")
 		case '4':
@@ -157,12 +168,11 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 	ui.renderLibraryHeaders()
 
 	var mangaIDStr, statusStr, chapStr string
-	statusOptions := []string{"reading", "plan_to_read", "completed", "dropped"}
-	statusStr = statusOptions[0]
+	statusStr = libraryStatusOptions[0]
 
 	actionForm := tview.NewForm().
 		AddInputField("Manga ID", "", 12, nil, func(t string) { mangaIDStr = strings.TrimSpace(t) }).
-		AddDropDown("Status", statusOptions, 0, func(option string, _ int) { statusStr = option }).
+		AddDropDown("Status", libraryStatusOptions, 0, func(option string, _ int) { statusStr = option }).
 		AddInputField("Chapter", "", 12, nil, func(t string) { chapStr = strings.TrimSpace(t) }).
 		AddButton("Add Manga", func() {
 			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
@@ -220,6 +230,231 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 	return tview.NewFlex().
 		AddItem(ui.libraryTable, 0, 2, false).
 		AddItem(actionForm, 0, 1, true)
+}
+
+func (ui *TUI) buildCatalogScreen() tview.Primitive {
+	ui.catalogTable.SetBorder(true).SetTitle(" Manga Catalog ")
+	ui.renderCatalogHeaders()
+
+	ui.catalogDetail.SetBorder(true).SetTitle(" Manga Details ")
+	ui.catalogDetail.SetText("\n Select a manga to view details.\n\n Tip: Press [yellow]F2[-] to switch focus between Search, Table, and Actions.")
+
+	searchInput := tview.NewInputField().
+		SetLabel("Search").
+		SetFieldWidth(28).
+		SetChangedFunc(func(t string) {
+			ui.catalogQuery = strings.TrimSpace(t)
+		})
+
+	searchForm := tview.NewForm().
+		SetHorizontal(true).
+		AddFormItem(searchInput).
+		AddButton("Search", func() {
+			ui.setStatus("[yellow]Searching catalog...")
+			go ui.refreshCatalog(ui.catalogQuery)
+		}).
+		AddButton("Show All", func() {
+			searchInput.SetText("")
+			ui.catalogQuery = ""
+			ui.setStatus("[yellow]Loading full catalog...")
+			go ui.refreshCatalog("")
+		})
+	searchForm.SetBorder(true).SetTitle(" Search Catalog (Title / Author / Genre) ")
+
+	selectedStatus := libraryStatusOptions[0]
+	catalogActionForm := tview.NewForm().
+		AddDropDown("Status", libraryStatusOptions, 0, func(option string, _ int) {
+			selectedStatus = option
+		}).
+		AddButton("Add to Library", func() {
+			if ui.selectedManga == nil {
+				ui.mainStatusBar.SetText(" [red]Select a manga from the catalog first")
+				return
+			}
+			m := *ui.selectedManga
+			status := selectedStatus
+			go func() {
+				if _, err := ui.client.AddToLibrary(m.ID, status); err != nil {
+					ui.setStatus("[red]" + err.Error())
+					return
+				}
+				ui.setStatus(fmt.Sprintf("[green]Added \"%s\" (#%d) to library (%s)", m.Title, m.ID, status))
+			}()
+		}).
+		AddButton("Fetch Details", func() {
+			if ui.selectedManga == nil {
+				ui.mainStatusBar.SetText(" [red]Select a manga from the catalog first")
+				return
+			}
+			id := ui.selectedManga.ID
+			go ui.fetchMangaDetails(id)
+		}).
+		AddButton("Refresh", func() {
+			go ui.refreshCatalog(ui.catalogQuery)
+		})
+	catalogActionForm.SetBorder(true).SetTitle(" Catalog Actions ")
+
+	ui.catalogTable.SetSelectionChangedFunc(func(row, _ int) {
+		idx := row - 1
+		if idx < 0 || idx >= len(ui.catalogItems) {
+			return
+		}
+		ui.selectedManga = &ui.catalogItems[idx]
+		ui.catalogDetail.SetText(formatMangaDetail(ui.catalogItems[idx]))
+	})
+
+	ui.catalogTable.SetSelectedFunc(func(row, _ int) {
+		idx := row - 1
+		if idx < 0 || idx >= len(ui.catalogItems) {
+			return
+		}
+		id := ui.catalogItems[idx].ID
+		go ui.fetchMangaDetails(id)
+	})
+
+	leftPane := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(searchForm, 5, 0, true).
+		AddItem(ui.catalogTable, 0, 1, false)
+
+	rightPane := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(ui.catalogDetail, 0, 1, false).
+		AddItem(catalogActionForm, 11, 0, false)
+
+	catalogLayout := tview.NewFlex().
+		AddItem(leftPane, 0, 2, true).
+		AddItem(rightPane, 0, 1, false)
+
+	focusOrder := []tview.Primitive{searchForm, ui.catalogTable, catalogActionForm}
+	catalogLayout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyF2 {
+			nextIdx := 0
+			for i, p := range focusOrder {
+				if p.HasFocus() {
+					nextIdx = (i + 1) % len(focusOrder)
+					break
+				}
+			}
+			ui.app.SetFocus(focusOrder[nextIdx])
+			return nil
+		}
+		return event
+	})
+
+	return catalogLayout
+}
+
+func (ui *TUI) renderCatalogHeaders() {
+	headers := []string{"ID", "Title", "Author", "Genres", "Status", "Chapters"}
+	for col, h := range headers {
+		expansion := 1
+		if col == 1 {
+			expansion = 2
+		}
+		ui.catalogTable.SetCell(0, col, tview.NewTableCell(h).
+			SetTextColor(tcell.ColorYellow).
+			SetSelectable(false).
+			SetExpansion(expansion))
+	}
+}
+
+func (ui *TUI) refreshCatalog(query string) {
+	items, err := ui.client.SearchManga(query)
+	ui.app.QueueUpdateDraw(func() {
+		ui.applyCatalogSearchResults(items, err)
+	})
+}
+
+func (ui *TUI) applyCatalogSearchResults(items []models.Manga, err error) {
+	if err != nil {
+		ui.mainStatusBar.SetText(" [red]Catalog error: " + err.Error())
+		return
+	}
+	ui.catalogItems = items
+	ui.catalogTable.Clear()
+	ui.renderCatalogHeaders()
+
+	for row, m := range items {
+		values := []string{
+			strconv.FormatInt(m.ID, 10),
+			m.Title,
+			m.Author,
+			m.Genres,
+			m.Status,
+			strconv.Itoa(m.TotalChapters),
+		}
+		for col, value := range values {
+			expansion := 1
+			maxWidth := 22
+			if col == 0 || col == 4 || col == 5 {
+				maxWidth = 12
+			}
+			if col == 1 {
+				expansion = 2
+				maxWidth = 32
+			}
+			ui.catalogTable.SetCell(row+1, col, tview.NewTableCell(tview.Escape(value)).
+				SetExpansion(expansion).
+				SetMaxWidth(maxWidth))
+		}
+	}
+
+	if len(items) == 0 {
+		ui.selectedManga = nil
+		ui.catalogDetail.SetText("\n No manga found matching your query.")
+		ui.mainStatusBar.SetText(" [yellow]No catalog results found")
+		return
+	}
+
+	ui.selectedManga = &ui.catalogItems[0]
+	ui.catalogTable.Select(1, 0)
+	ui.catalogDetail.SetText(formatMangaDetail(ui.catalogItems[0]))
+	ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Loaded %d manga from catalog", len(items)))
+}
+
+func (ui *TUI) fetchMangaDetails(id int64) {
+	manga, err := ui.client.GetManga(id)
+	ui.app.QueueUpdateDraw(func() {
+		if err != nil {
+			ui.mainStatusBar.SetText(" [red]Catalog detail error: " + err.Error())
+			return
+		}
+		var updated *models.Manga
+		for i := range ui.catalogItems {
+			if ui.catalogItems[i].ID == manga.ID {
+				ui.catalogItems[i] = manga
+				updated = &ui.catalogItems[i]
+				break
+			}
+		}
+		if updated != nil {
+			ui.selectedManga = updated
+		} else {
+			ui.selectedManga = &manga
+		}
+		ui.catalogDetail.SetText(formatMangaDetail(manga))
+		ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Loaded details for \"%s\" (#%d)", manga.Title, manga.ID))
+	})
+}
+
+func formatMangaDetail(m models.Manga) string {
+	genres := m.Genres
+	if genres == "" {
+		genres = "-"
+	}
+	desc := m.Description
+	if desc == "" {
+		desc = "No description available."
+	}
+	return fmt.Sprintf(
+		"\n [yellow]ID:[-]       %d\n [yellow]Title:[-]    %s\n [yellow]Author:[-]   %s\n [yellow]Genres:[-]   %s\n [yellow]Status:[-]   %s\n [yellow]Chapters:[-] %d\n\n [yellow]Description:[-]\n %s",
+		m.ID,
+		tview.Escape(m.Title),
+		tview.Escape(m.Author),
+		tview.Escape(genres),
+		tview.Escape(m.Status),
+		m.TotalChapters,
+		tview.Escape(desc),
+	)
 }
 
 func (ui *TUI) renderLibraryHeaders() {

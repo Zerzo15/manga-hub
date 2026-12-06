@@ -10,15 +10,15 @@ import (
 )
 
 type Client struct {
-	conn *grpc.ClientConn
+	conn    *grpc.ClientConn
 	service pb.CatalogServiceClient
 }
 
 const defaultTimeout = 3 * time.Second
 
-func NewClient(adress string) (*Client, error) {
+func NewClient(address string) (*Client, error) {
 	conn, err := grpc.NewClient(
-		adress,
+		address,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
 	if err != nil {
@@ -26,10 +26,10 @@ func NewClient(adress string) (*Client, error) {
 	}
 
 	return &Client{
-		conn: conn,
+		conn:    conn,
 		service: pb.NewCatalogServiceClient(conn),
 	}, nil
-} 
+}
 
 func (c *Client) Close() error {
 	if c == nil || c.conn == nil {
@@ -58,5 +58,3 @@ func (c *Client) UpdateChapters(ctx context.Context, id int64, totalChapters int
 		TotalChapters: totalChapters,
 	})
 }
-
-
