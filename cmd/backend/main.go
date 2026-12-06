@@ -136,7 +136,7 @@ func main() {
 		api.PUT("/library/:mangaId/progress", libHandler.UpdateProgress)
 		api.DELETE("/library/:mangaId", libHandler.DeleteManga)
 
-		api.GET("/manga/search", catalogHandler.SearchManga)
+		api.GET("/manga", catalogHandler.SearchManga)
 		api.GET("/manga/:id", catalogHandler.GetManga)
 	}
 

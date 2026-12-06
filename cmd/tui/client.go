@@ -230,7 +230,7 @@ func (c *APIClient) SearchManga(query string) ([]models.Manga, error) {
 	if err != nil {
 		return nil, err
 	}
-	u = u.JoinPath("api", "manga", "search")
+	u = u.JoinPath("api", "manga")
 	if query != "" {
 		params := url.Values{}
 		params.Set("q", query)
