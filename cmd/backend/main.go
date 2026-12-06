@@ -135,9 +135,9 @@ func main() {
 		api.POST("/library", libHandler.AddToLibrary)
 		api.PUT("/library/:mangaId/progress", libHandler.UpdateProgress)
 		api.DELETE("/library/:mangaId", libHandler.DeleteManga)
-		
-		api.GET("/catalog/search", catalogHandler.SearchManga)
-		api.GET("/catalog/:id", catalogHandler.GetManga)
+
+		api.GET("/manga", catalogHandler.SearchManga)
+		api.GET("/manga/:id", catalogHandler.GetManga)
 	}
 
 	fmt.Println("Starting Gin on port 8080")

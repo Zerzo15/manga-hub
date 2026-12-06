@@ -8,6 +8,7 @@ import (
 	"io"
 	"mangahub/internal/models"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -22,7 +23,11 @@ type APIClient struct {
 }
 
 func (c *APIClient) newRequest(method, path string, body io.Reader) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(context.Background(), method, c.BaseURL+path, body)
+	return c.newRequestURL(method, c.BaseURL+path, body)
+}
+
+func (c *APIClient) newRequestURL(method, targetURL string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(context.Background(), method, targetURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -37,8 +42,6 @@ func (c *APIClient) newRequest(method, path string, body io.Reader) (*http.Reque
 }
 
 func responseError(resp *http.Response) error {
-	defer resp.Body.Close()
-
 	var apiErr APIError
 	if err := json.NewDecoder(resp.Body).Decode(&apiErr); err == nil && apiErr.Error != "" {
 		return fmt.Errorf("%s", apiErr.Error)
@@ -220,4 +223,61 @@ func (c *APIClient) DeleteManga(mangaID int64) error {
 
 	//delete sucessful
 	return nil
+}
+
+func (c *APIClient) SearchManga(query string) ([]models.Manga, error) {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	u = u.JoinPath("api", "manga")
+	if query != "" {
+		params := url.Values{}
+		params.Set("q", query)
+		u.RawQuery = params.Encode()
+	}
+
+	req, err := c.newRequestURL("GET", u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.Http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, responseError(resp)
+	}
+
+	var items []models.Manga
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (c *APIClient) GetManga(id int64) (models.Manga, error) {
+	req, err := c.newRequest("GET", fmt.Sprintf("/api/manga/%d", id), nil)
+	if err != nil {
+		return models.Manga{}, err
+	}
+
+	resp, err := c.Http.Do(req)
+	if err != nil {
+		return models.Manga{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return models.Manga{}, responseError(resp)
+	}
+
+	var manga models.Manga
+	if err := json.NewDecoder(resp.Body).Decode(&manga); err != nil {
+		return models.Manga{}, err
+	}
+	return manga, nil
 }
