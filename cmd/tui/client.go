@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type APIError struct {
@@ -17,9 +19,10 @@ type APIError struct {
 }
 
 type APIClient struct {
-	BaseURL string
-	Token   string
-	Http    *http.Client
+	BaseURL   string
+	Token     string
+	SessionID string
+	Http      *http.Client
 }
 
 func (c *APIClient) newRequest(method, path string, body io.Reader) (*http.Request, error) {
@@ -34,6 +37,9 @@ func (c *APIClient) newRequestURL(method, targetURL string, body io.Reader) (*ht
 
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if c.SessionID != "" {
+		req.Header.Set("X-Session-ID", c.SessionID)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -51,8 +57,9 @@ func responseError(resp *http.Response) error {
 
 func NewAPIClient(baseURL string) *APIClient {
 	return &APIClient{
-		BaseURL: baseURL,
-		Http:    &http.Client{Timeout: 5 * time.Second},
+		BaseURL:   baseURL,
+		SessionID: uuid.NewString(),
+		Http:      &http.Client{Timeout: 5 * time.Second},
 	}
 }
 

@@ -28,6 +28,7 @@ type TUI struct {
 	libraryTable  *tview.Table
 	catalogTable  *tview.Table
 	catalogDetail *tview.TextView
+	statusView    *tview.TextView
 	catalogItems  []models.Manga
 	selectedManga *models.Manga
 	catalogQuery  string
@@ -48,6 +49,7 @@ func NewTUI(client *APIClient, tcpAddr string) *TUI {
 		libraryTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 		catalogTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 		catalogDetail: tview.NewTextView().SetDynamicColors(true).SetWordWrap(true),
+		statusView:    tview.NewTextView().SetDynamicColors(true),
 	}
 	ui.setupUI()
 	return ui
@@ -157,6 +159,7 @@ func (ui *TUI) onAuthSuccess(username string) {
 	ui.username = username
 	ui.app.QueueUpdateDraw(func() {
 		ui.rootPages.SwitchToPage("main")
+		ui.renderStatusText()
 		ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Logged in as %s", username))
 	})
 	go ui.refreshLibrary()
@@ -500,10 +503,28 @@ func (ui *TUI) buildPlaceholder(title, message string) tview.Primitive {
 }
 
 func (ui *TUI) buildStatusScreen() tview.Primitive {
-	view := tview.NewTextView().SetDynamicColors(true)
-	view.SetBorder(true).SetTitle(" System Status ")
-	view.SetText("\n [yellow]Backend API[-]  configured in TUI\n [yellow]TCP Sync[-]     Connecting...")
-	return view
+	ui.statusView.SetBorder(true).SetTitle(" System Status ")
+	ui.renderStatusText()
+	return ui.statusView
+}
+
+func (ui *TUI) renderStatusText() {
+	tcpState := "[red]Disconnected[-]"
+	if ui.tcpConnected {
+		tcpState = "[green]Connected[-]"
+	}
+	user := ui.username
+	if user == "" {
+		user = "-"
+	}
+	ui.statusView.SetText(fmt.Sprintf(
+		"\n [yellow]Backend API:[-]  %s\n [yellow]User:[-]         %s\n [yellow]Session ID:[-]   %s\n [yellow]TCP Sync:[-]     %s (%s)",
+		ui.client.BaseURL,
+		user,
+		ui.client.SessionID,
+		tcpState,
+		ui.tcpAddr,
+	))
 }
 
 func (ui *TUI) startTCPSync() {
@@ -515,8 +536,9 @@ func (ui *TUI) startTCPSync() {
 	defer conn.Close()
 
 	authPayload, err := json.Marshal(map[string]string{
-		"type":  "auth",
-		"token": ui.client.Token,
+		"type":       "auth",
+		"token":      ui.client.Token,
+		"session_id": ui.client.SessionID,
 	})
 	if err != nil {
 		ui.setStatus("[red]TCP authentication failed")
@@ -554,6 +576,7 @@ func (ui *TUI) startTCPSync() {
 	_ = conn.SetReadDeadline(time.Time{})
 	ui.app.QueueUpdateDraw(func() {
 		ui.tcpConnected = true
+		ui.renderStatusText()
 		ui.mainStatusBar.SetText(" [green]TCP sync connected")
 	})
 
@@ -579,6 +602,7 @@ func (ui *TUI) startTCPSync() {
 
 	ui.app.QueueUpdateDraw(func() {
 		ui.tcpConnected = false
+		ui.renderStatusText()
 		ui.mainStatusBar.SetText(" [yellow]TCP sync disconnected")
 	})
 }
