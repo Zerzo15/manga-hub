@@ -12,8 +12,9 @@ import (
 )
 
 type Client struct {
-	conn    net.Conn
-	writeMu sync.Mutex
+	conn      net.Conn
+	writeMu   sync.Mutex
+	sessionID string
 }
 
 type Server struct {
@@ -26,8 +27,9 @@ type Server struct {
 }
 
 type AuthMessage struct {
-	Type  string `json:"type"`
-	Token string `json:"token"`
+	Type      string `json:"type"`
+	Token     string `json:"token"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 type ProgressEvent struct {
@@ -158,6 +160,8 @@ func (s *Server) readLoop(conn net.Conn) {
 		return
 	}
 
+	client.sessionID = auth.SessionID
+
 	s.addClient(userID, client)
 	defer s.removeClient(userID, client)
 
@@ -186,7 +190,7 @@ func (c *Client) WriteMessage(payload []byte) error {
 	return err
 }
 
-func (s *Server) BroadcastProgress(userID, mangaID int64, chap, version int) {
+func (s *Server) BroadcastProgress(userID, mangaID int64, chap, version int, excludeSessionID string) {
 	payload, err := json.Marshal(ProgressEvent{
 		Type:           "progress_updated",
 		MangaID:        mangaID,
@@ -209,6 +213,9 @@ func (s *Server) BroadcastProgress(userID, mangaID int64, chap, version int) {
 	clients := make([]*Client, 0, len(userClients))
 
 	for client := range userClients {
+		if excludeSessionID != "" && client.sessionID == excludeSessionID {
+			continue
+		}
 		clients = append(clients, client)
 	}
 

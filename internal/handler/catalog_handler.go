@@ -1,22 +1,28 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
-	"mangahub/internal/catalog"
 	"mangahub/internal/models"
+	pb "mangahub/proto"
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-type CatalogHandler struct {
-	client *catalog.Client
+type CatalogService interface {
+	SearchManga(ctx context.Context, query string) (*pb.SearchMangaResponse, error)
+	GetManga(ctx context.Context, id int64) (*pb.GetMangaResponse, error)
 }
 
-func NewCatalogHandler(client *catalog.Client) *CatalogHandler {
+type CatalogHandler struct {
+	client CatalogService
+}
+
+func NewCatalogHandler(client CatalogService) *CatalogHandler {
 	return &CatalogHandler{client: client}
 }
 

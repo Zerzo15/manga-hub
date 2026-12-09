@@ -9,6 +9,7 @@ import (
 	"mangahub/internal/repo"
 	"mangahub/internal/tcp"
 	"os"
+	"path/filepath"
 
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
@@ -28,12 +29,17 @@ func main() {
 		return
 	}
 
-	if err := os.MkdirAll("./internal/database", 0755); err != nil {
+	dbPath := os.Getenv("BACKEND_DB_PATH")
+	if dbPath == "" {
+		dbPath = "./internal/database/backend.db"
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
 		fmt.Println("Error creating database: ", err)
 		return
 	}
 
-	db, err := sql.Open("sqlite", "./internal/database/backend.db")
+	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		fmt.Println("Error open database: ", err)
 		return
@@ -51,7 +57,11 @@ func main() {
 		return
 	}
 
-	tcpServer := tcp.NewServer(":9090", jwtService)
+	tcpAddr := os.Getenv("TCP_ADDR")
+	if tcpAddr == "" {
+		tcpAddr = ":9090"
+	}
+	tcpServer := tcp.NewServer(tcpAddr, jwtService)
 
 	//allow tcp server and gin to working asynchronously
 	go func() {
@@ -62,9 +72,6 @@ func main() {
 
 	userRepo := repo.NewUserRepo(db)
 	libRepo := repo.NewLibraryRepo(db)
-
-	authHandler := handler.NewAuthHandler(userRepo, jwtService)
-	libHandler := handler.NewLibraryHandler(libRepo, tcpServer)
 
 	catalogAddr := os.Getenv("CATALOG_GRPC_ADDR")
 	if catalogAddr == "" {
@@ -79,6 +86,9 @@ func main() {
 	defer catalogClient.Close()
 
 	catalogHandler := handler.NewCatalogHandler(catalogClient)
+
+	authHandler := handler.NewAuthHandler(userRepo, jwtService)
+	libHandler := handler.NewLibraryHandler(libRepo, tcpServer, catalogClient)
 
 	var version string
 	err = db.QueryRow("SELECT sqlite_version()").Scan(&version)
@@ -140,8 +150,15 @@ func main() {
 		api.GET("/manga/:id", catalogHandler.GetManga)
 	}
 
-	fmt.Println("Starting Gin on port 8080")
-	if err := r.Run(":8080"); err != nil {
-		fmt.Println("Failed to start server:", err)
+	httpAddr := os.Getenv("HTTP_ADDR")
+	if httpAddr == "" {
+		httpAddr = os.Getenv("GIN_ADDR")
+	}
+	if httpAddr == "" {
+		httpAddr = ":8080"
+	}
+	fmt.Println("Starting Gin on", httpAddr)
+	if err := r.Run(httpAddr); err != nil {
+		fmt.Println("Failed to start gin server:", err)
 	}
 }
