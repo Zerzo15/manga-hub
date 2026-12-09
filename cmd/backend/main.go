@@ -63,9 +63,6 @@ func main() {
 	userRepo := repo.NewUserRepo(db)
 	libRepo := repo.NewLibraryRepo(db)
 
-	authHandler := handler.NewAuthHandler(userRepo, jwtService)
-	libHandler := handler.NewLibraryHandler(libRepo, tcpServer)
-
 	catalogAddr := os.Getenv("CATALOG_GRPC_ADDR")
 	if catalogAddr == "" {
 		catalogAddr = "localhost:9092"
@@ -79,6 +76,9 @@ func main() {
 	defer catalogClient.Close()
 
 	catalogHandler := handler.NewCatalogHandler(catalogClient)
+
+	authHandler := handler.NewAuthHandler(userRepo, jwtService)
+	libHandler := handler.NewLibraryHandler(libRepo, tcpServer, catalogClient)
 
 	var version string
 	err = db.QueryRow("SELECT sqlite_version()").Scan(&version)

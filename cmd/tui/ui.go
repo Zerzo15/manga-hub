@@ -14,7 +14,7 @@ import (
 	"github.com/rivo/tview"
 )
 
-var libraryStatusOptions = []string{"reading", "plan_to_read", "completed", "dropped"}
+var libraryStatusOptions = []string{"reading", "plan-to-read", "completed", "dropped"}
 
 type TUI struct {
 	app           *tview.Application
