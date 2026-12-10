@@ -1,22 +1,31 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
-	"mangahub/internal/catalog"
 	"mangahub/internal/models"
+	"mangahub/internal/udp"
+	pb "mangahub/proto"
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-type CatalogHandler struct {
-	client *catalog.Client
+type CatalogService interface {
+	SearchManga(ctx context.Context, query string) (*pb.SearchMangaResponse, error)
+	GetManga(ctx context.Context, id int64) (*pb.GetMangaResponse, error)
+	UpdateChapters(ctx context.Context, id int64, totalChapters int32) (*pb.UpdateChaptersResponse, error)
 }
 
-func NewCatalogHandler(client *catalog.Client) *CatalogHandler {
+type CatalogHandler struct {
+	client    CatalogService
+	udpServer *udp.Server
+}
+
+func NewCatalogHandler(client CatalogService) *CatalogHandler {
 	return &CatalogHandler{client: client}
 }
 
@@ -87,4 +96,40 @@ func writeCatalogError(c *gin.Context, err error) {
 	}
 
 	c.JSON(httpStatus, gin.H{"error": message})
+}
+
+// SetUDPServer connects the UDP broadcaster that sends chapter release alerts.
+func (h *CatalogHandler) SetUDPServer(udpServer *udp.Server) {
+	h.udpServer = udpServer
+}
+
+func (h *CatalogHandler) ReleaseChapter(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid manga ID"})
+		return
+	}
+
+	var req models.ReleaseChapterRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "total_chapters must be a positive integer"})
+		return
+	}
+
+	resp, err := h.client.UpdateChapters(c.Request.Context(), id, req.TotalChapters)
+	if err != nil {
+		writeCatalogError(c, err)
+		return
+	}
+
+	totalChapters := resp.GetManga().GetTotalChapters()
+	if h.udpServer != nil {
+		_ = h.udpServer.BroadcastNewChapter(strconv.FormatInt(id, 10), totalChapters)
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":        "chapter released",
+		"manga_id":       id,
+		"total_chapters": totalChapters,
+	})
 }
