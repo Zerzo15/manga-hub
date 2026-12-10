@@ -9,6 +9,7 @@ import (
 	"mangahub/internal/repo"
 	"mangahub/internal/tcp"
 	"mangahub/internal/udp"
+	"mangahub/internal/ws"
 	"os"
 	"path/filepath"
 
@@ -92,7 +93,7 @@ func main() {
 	if udpAddr == "" {
 		udpAddr = ":9091"
 	}
-	
+
 	udpServer := udp.NewServer(udpAddr)
 	if err := udpServer.Start(); err != nil {
 		fmt.Println("UDP server error:", err)
@@ -145,6 +146,11 @@ func main() {
 	fmt.Println("Created table!")
 
 	r := gin.Default()
+
+	wsServer := ws.NewHub()
+	wsServer.Start()
+	defer wsServer.Stop()
+	handler.NewWebSocketHandler(wsServer).RegisterRoutes(r, jwtService)
 
 	r.GET("/api/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
