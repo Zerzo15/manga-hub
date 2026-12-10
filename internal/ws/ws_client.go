@@ -54,9 +54,28 @@ func errorPayload(message string) []byte {
 // connection joins one socket to one hub client.
 // Only the write pump writes to the socket, so messages never interleave.
 type connection struct {
-	hub    *Hub
+	server *Server
 	client *Client
 	conn   *websocket.Conn
+}
+
+// ServeConnection joins a user to a room and starts handling the socket.
+func (s *Server) ServeConnection(conn *websocket.Conn, userID int64, username, room string) error {
+	client := NewClient(userID, username)
+	if err := s.Join(client, room); err != nil {
+		return err
+	}
+
+	link := &connection{server: s, client: client, conn: conn}
+	go link.writePump()
+	link.send(outbound{
+		Type:    "welcome",
+		Room:    room,
+		User:    username,
+		Message: "joined room",
+	})
+	go link.readPump()
+	return nil
 }
 
 // send queues one event for the write pump.
@@ -76,7 +95,7 @@ func (c *connection) readPump() {
 		}
 	}()
 	defer func() {
-		c.hub.Leave(c.client)
+		c.server.Leave(c.client)
 		c.client.Drop()
 		_ = c.conn.Close()
 	}()
@@ -124,7 +143,7 @@ func (c *connection) readPump() {
 			continue
 		}
 
-		c.hub.Broadcast(c.client.Room, mustJSON(outbound{
+		c.server.Broadcast(c.client.Room, mustJSON(outbound{
 			Type: "chat",
 			Room: c.client.Room,
 			User: c.client.Username,

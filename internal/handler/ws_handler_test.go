@@ -1,4 +1,4 @@
-package ws
+package handler
 
 import (
 	"net/http"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mangahub/internal/auth"
+	"mangahub/internal/ws"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -22,7 +23,7 @@ type serverEvent struct {
 	TS      string `json:"ts"`
 }
 
-func newTestBackend(t *testing.T) (string, *auth.JWTService, *Hub) {
+func newTestBackend(t *testing.T) (string, *auth.JWTService, *ws.Server) {
 	t.Helper()
 
 	t.Setenv("JWT_SECRET", "test-secret")
@@ -33,9 +34,9 @@ func newTestBackend(t *testing.T) (string, *auth.JWTService, *Hub) {
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	hub := NewHub()
+	hub := ws.NewHub()
 	hub.Start()
-	hub.RegisterRoutes(router, jwtService)
+	NewWebSocketHandler(hub).RegisterRoutes(router, jwtService)
 
 	server := httptest.NewServer(router)
 	t.Cleanup(func() {
@@ -142,10 +143,10 @@ func TestDefaultRoomIsGeneral(t *testing.T) {
 	token := mustToken(t, jwtService, 1, "alice")
 
 	conn := dial(t, base+"?token="+token)
-	if welcome := readEvent(t, conn); welcome.Room != DefaultRoom {
-		t.Fatalf("room = %q, want %q", welcome.Room, DefaultRoom)
+	if welcome := readEvent(t, conn); welcome.Room != ws.DefaultRoom {
+		t.Fatalf("room = %q, want %q", welcome.Room, ws.DefaultRoom)
 	}
-	if got := hub.RoomCount(DefaultRoom); got != 1 {
+	if got := hub.RoomCount(ws.DefaultRoom); got != 1 {
 		t.Fatalf("general members = %d, want 1", got)
 	}
 }

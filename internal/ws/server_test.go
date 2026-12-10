@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func newRunningHub(t *testing.T) *Hub {
+func newRunningHub(t *testing.T) *Server {
 	t.Helper()
 	hub := NewHub()
 	hub.Start()

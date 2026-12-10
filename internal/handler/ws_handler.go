@@ -1,4 +1,4 @@
-package ws
+package handler
 
 import (
 	"net/http"
@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"mangahub/internal/auth"
+	"mangahub/internal/ws"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -20,13 +21,20 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
-// RegisterRoutes adds GET /ws to the router.
-// Dev 1 adds one line in cmd/backend/main.go; no other backend file changes.
-func (h *Hub) RegisterRoutes(r gin.IRouter, jwtService *auth.JWTService) {
-	r.GET("/ws", h.handleUpgrade(jwtService))
+type WebSocketHandler struct {
+	server *ws.Server
 }
 
-func (h *Hub) handleUpgrade(jwtService *auth.JWTService) gin.HandlerFunc {
+func NewWebSocketHandler(server *ws.Server) *WebSocketHandler {
+	return &WebSocketHandler{server: server}
+}
+
+// RegisterRoutes adds GET /ws to the router.
+func (s *WebSocketHandler) RegisterRoutes(r gin.IRouter, jwtService *auth.JWTService) {
+	r.GET("/ws", s.handleUpgrade(jwtService))
+}
+
+func (s *WebSocketHandler) handleUpgrade(jwtService *auth.JWTService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := strings.TrimSpace(c.Query("token"))
 		if token == "" {
@@ -42,9 +50,9 @@ func (h *Hub) handleUpgrade(jwtService *auth.JWTService) gin.HandlerFunc {
 
 		room := strings.TrimSpace(c.Query("room"))
 		if room == "" {
-			room = DefaultRoom
+			room = ws.DefaultRoom
 		}
-		if !IsAllowedRoom(room) {
+		if !ws.IsAllowedRoom(room) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "unknown room"})
 			return
 		}
@@ -55,24 +63,11 @@ func (h *Hub) handleUpgrade(jwtService *auth.JWTService) gin.HandlerFunc {
 			return
 		}
 
-		client := NewClient(claims.UserID, claims.Username)
-		link := &connection{hub: h, client: client, conn: socket}
-
-		if err := h.Join(client, room); err != nil {
-			_ = socket.SetWriteDeadline(time.Now().Add(writeWait))
+		if err := s.server.ServeConnection(socket, claims.UserID, claims.Username, room); err != nil {
+			_ = socket.SetWriteDeadline(time.Now().Add(time.Second))
 			_ = socket.WriteMessage(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "hub unavailable"))
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "Server unavailable"))
 			_ = socket.Close()
-			return
 		}
-
-		go link.writePump()
-		link.send(outbound{
-			Type:    "welcome",
-			Room:    room,
-			User:    claims.Username,
-			Message: "joined room",
-		})
-		go link.readPump()
 	}
 }
