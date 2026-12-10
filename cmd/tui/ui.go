@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -20,6 +21,11 @@ type TUI struct {
 	app           *tview.Application
 	client        *APIClient
 	tcpAddr       string
+	udpAddr       string
+	udpListener   *UDPListener
+	udpMu         sync.Mutex
+	alertsView    *tview.TextView
+	alertLines    []string
 	rootPages     *tview.Pages
 	contentPages  *tview.Pages
 	authStatusBar *tview.TextView
@@ -36,11 +42,12 @@ type TUI struct {
 	tcpConnected  bool
 }
 
-func NewTUI(client *APIClient, tcpAddr string) *TUI {
+func NewTUI(client *APIClient, tcpAddr, udpAddr string) *TUI {
 	ui := &TUI{
 		app:           tview.NewApplication(),
 		client:        client,
 		tcpAddr:       tcpAddr,
+		udpAddr:       udpAddr,
 		rootPages:     tview.NewPages(),
 		contentPages:  tview.NewPages(),
 		authStatusBar: tview.NewTextView().SetDynamicColors(true),
@@ -56,6 +63,7 @@ func NewTUI(client *APIClient, tcpAddr string) *TUI {
 }
 
 func (ui *TUI) Run() error {
+	defer ui.stopUDPNotify()
 	return ui.app.SetRoot(ui.rootPages, true).EnableMouse(true).Run()
 }
 
@@ -114,13 +122,13 @@ func (ui *TUI) setupUI() {
 		AddItem(authForm, 0, 1, true).
 		AddItem(ui.authStatusBar, 1, 0, false)
 
-	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog  [yellow][3][-] Chat (Pending)  [yellow][4][-] Alerts (Pending)  [yellow][5][-] Status  [yellow][q][-] Quit")
+	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog  [yellow][3][-] Chat (Pending)  [yellow][4][-] Alerts  [yellow][5][-] Status  [yellow][q][-] Quit")
 	ui.navBar.SetBorder(true).SetTitle(" MangaHub ")
 
 	ui.contentPages.AddPage("library", ui.buildLibraryScreen(), true, true)
 	ui.contentPages.AddPage("catalog", ui.buildCatalogScreen(), true, false)
 	ui.contentPages.AddPage("chat", ui.buildPlaceholder("Discussion Rooms", "Waiting for WebSocket Hub (/ws)..."), true, false)
-	ui.contentPages.AddPage("notifications", ui.buildPlaceholder("Chapter Notifications", "Waiting for UDP Listener (port 9091)..."), true, false)
+	ui.contentPages.AddPage("notifications", ui.buildNotificationsScreen(), true, false)
 	ui.contentPages.AddPage("status", ui.buildStatusScreen(), true, false)
 
 	mainLayout := tview.NewFlex().SetDirection(tview.FlexRow).
@@ -164,6 +172,7 @@ func (ui *TUI) onAuthSuccess(username string) {
 	})
 	go ui.refreshLibrary()
 	go ui.startTCPSync()
+	go ui.startUDPNotify()
 }
 
 func (ui *TUI) buildLibraryScreen() tview.Primitive {
@@ -500,6 +509,48 @@ func (ui *TUI) buildPlaceholder(title, message string) tview.Primitive {
 		SetText("\n\n " + message)
 	view.SetBorder(true).SetTitle(" " + title + " ")
 	return view
+}
+
+func (ui *TUI) buildNotificationsScreen() tview.Primitive {
+	ui.alertsView = tview.NewTextView().SetDynamicColors(true).SetScrollable(true)
+	ui.alertsView.SetBorder(true).SetTitle(" Chapter Alerts ")
+	ui.alertsView.SetText("\n Waiting for chapter release alerts...")
+	return ui.alertsView
+}
+
+func (ui *TUI) startUDPNotify() {
+	listener, err := NewUDPListener(ui.udpAddr)
+	if err != nil {
+		ui.setStatus("[red]UDP alerts unavailable: " + err.Error())
+		return
+	}
+
+	ui.udpMu.Lock()
+	ui.udpListener = listener
+	ui.udpMu.Unlock()
+	ui.setStatus("[green]UDP alerts subscribed on " + ui.udpAddr)
+
+	for ev := range listener.Events() {
+		line := fmt.Sprintf("[yellow]%s[-] New chapter: Manga #%s chapter %d",
+			time.Now().Format("15:04:05"), tview.Escape(ev.MangaID), ev.Chapter)
+		ui.app.QueueUpdateDraw(func() {
+			ui.alertLines = append(ui.alertLines, line)
+			ui.alertsView.SetText(strings.Join(ui.alertLines, "\n"))
+			ui.alertsView.ScrollToEnd()
+			ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Chapter alert: Manga #%s chapter %d", ev.MangaID, ev.Chapter))
+		})
+	}
+}
+
+func (ui *TUI) stopUDPNotify() {
+	ui.udpMu.Lock()
+	listener := ui.udpListener
+	ui.udpListener = nil
+	ui.udpMu.Unlock()
+
+	if listener != nil {
+		_ = listener.Close()
+	}
 }
 
 func (ui *TUI) buildStatusScreen() tview.Primitive {

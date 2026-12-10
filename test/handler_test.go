@@ -53,6 +53,18 @@ func (m *mockCatalog) GetManga(_ context.Context, id int64) (*pb.GetMangaRespons
 	return &pb.GetMangaResponse{Manga: item}, nil
 }
 
+func (m *mockCatalog) UpdateChapters(_ context.Context, id int64, totalChapters int32) (*pb.UpdateChaptersResponse, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	item, ok := m.items[id]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "manga %d not found", id)
+	}
+	item.TotalChapters = totalChapters
+	return &pb.UpdateChaptersResponse{Manga: item}, nil
+}
+
 func setupTestRouter(t *testing.T, cat *mockCatalog, tcpSrv *tcp.Server, jwtSvc *auth.JWTService) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
