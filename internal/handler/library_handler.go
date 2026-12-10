@@ -1,25 +1,33 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"mangahub/internal/models"
 	"mangahub/internal/repo"
 	"mangahub/internal/tcp"
+	pb "mangahub/proto"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
 
-type LibraryHandler struct {
-	libRepo *repo.LibraryRepository
-	tcpHub  *tcp.Server
+type CatalogReader interface {
+	GetManga(ctx context.Context, id int64) (*pb.GetMangaResponse, error)
 }
 
-func NewLibraryHandler(libRepo *repo.LibraryRepository, tcpHub *tcp.Server) *LibraryHandler {
+type LibraryHandler struct {
+	libRepo       *repo.LibraryRepository
+	tcpHub        *tcp.Server
+	catalogClient CatalogReader
+}
+
+func NewLibraryHandler(libRepo *repo.LibraryRepository, tcpHub *tcp.Server, client CatalogReader) *LibraryHandler {
 	return &LibraryHandler{
-		libRepo: libRepo,
-		tcpHub:  tcpHub,
+		libRepo:       libRepo,
+		tcpHub:        tcpHub,
+		catalogClient: client,
 	}
 }
 
@@ -41,8 +49,13 @@ func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 		return
 	}
 
-	if req.Status != "reading" && req.Status != "plan_to_read" && req.Status != "completed" && req.Status != "dropped" {
+	if req.Status != "reading" && req.Status != "plan-to-read" && req.Status != "completed" && req.Status != "dropped" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid library status"})
+		return
+	}
+
+	if _, err := h.catalogClient.GetManga(c.Request.Context(), req.MangaID); err != nil {
+		writeCatalogError(c, err)
 		return
 	}
 
@@ -104,9 +117,24 @@ func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 		return
 	}
 
+	if mangaID <= 0 {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid manga id"})
+		return
+	}
+
 	var req models.UpdateProgressRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "current chapter is required"})
+		return
+	}
+
+	manga, err := h.catalogClient.GetManga(c.Request.Context(), mangaID)
+	if err != nil {
+		writeCatalogError(c, err)
+		return
+	}
+	if *req.CurrentChapter > int(manga.GetManga().GetTotalChapters()) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "current chapter exceeds total chapters"})
 		return
 	}
 
@@ -121,7 +149,8 @@ func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 	}
 
 	if h.tcpHub != nil {
-		h.tcpHub.BroadcastProgress(userID, mangaID, *req.CurrentChapter, newVersion)
+		sessionID := c.GetHeader("X-Session-ID")
+		h.tcpHub.BroadcastProgress(userID, mangaID, *req.CurrentChapter, newVersion, sessionID)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -143,6 +172,11 @@ func (h *LibraryHandler) DeleteManga(c *gin.Context) {
 	mangaID, err := strconv.ParseInt(mangaIDStr, 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid manga ID format"})
+		return
+	}
+
+	if mangaID <= 0 {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid manga id"})
 		return
 	}
 
