@@ -2,10 +2,19 @@ package udp
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net"
 	"sync"
 	"time"
+)
+
+var (
+	// ErrAlreadyStarted is returned when Start is called on a running server.
+	ErrAlreadyStarted = errors.New("UDP server is already started")
+	// ErrServerStopped is returned when Start is called after Stop.
+	ErrServerStopped = errors.New("UDP server is stopped")
+	// ErrNotRunning is returned when a broadcast is sent before Start or after Stop.
+	ErrNotRunning = errors.New("UDP server is not running")
 )
 
 type ReleaseEvent struct {
@@ -15,15 +24,18 @@ type ReleaseEvent struct {
 }
 
 type controlMessage struct {
-	Type string `json:"type"` // e.g., "subscribe" or "unsubscribe"
+	Type string `json:"type"`
 }
 
 type Server struct {
 	listenAddr  string
-	conn        *net.UDPConn
 	mu          sync.RWMutex
+	conn        *net.UDPConn
 	subscribers map[string]*net.UDPAddr
+	started     bool
+	stopped     bool
 	quitch      chan struct{}
+	stopOnce    sync.Once
 	wg          sync.WaitGroup
 }
 
@@ -33,6 +45,15 @@ func NewServer(listenAddr string) *Server {
 		subscribers: make(map[string]*net.UDPAddr),
 		quitch:      make(chan struct{}),
 	}
+}
+
+func (s *Server) Addr() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.conn != nil {
+		return s.conn.LocalAddr().String()
+	}
+	return s.listenAddr
 }
 
 func (s *Server) Subscribe(addr *net.UDPAddr) {
@@ -61,41 +82,52 @@ func (s *Server) SubscriberCount() int {
 }
 
 func (s *Server) Start() error {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return ErrServerStopped
+	}
+	if s.started && s.conn != nil {
+		s.mu.Unlock()
+		return ErrAlreadyStarted
+	}
+
 	udpAddr, err := net.ResolveUDPAddr("udp", s.listenAddr)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	conn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
-	s.mu.Lock()
 	s.conn = conn
+	s.started = true
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	s.wg.Add(1)
 	go s.readLoop(conn)
 	return nil
 }
 
 func (s *Server) Stop() error {
-	select {
-	case <-s.quitch:
-	default:
+	var closeErr error
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		s.stopped = true
+		conn := s.conn
 		close(s.quitch)
-	}
+		s.mu.Unlock()
 
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-
-	if conn != nil {
-		_ = conn.Close()
-	}
-	s.wg.Wait()
-	return nil
+		if conn != nil {
+			closeErr = conn.Close()
+		}
+		s.wg.Wait()
+	})
+	return closeErr
 }
 
 func (s *Server) readLoop(conn *net.UDPConn) {
@@ -103,7 +135,7 @@ func (s *Server) readLoop(conn *net.UDPConn) {
 	buf := make([]byte, 2048)
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 		n, remoteAddr, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			select {
@@ -117,8 +149,13 @@ func (s *Server) readLoop(conn *net.UDPConn) {
 			return
 		}
 
+		if n <= 0 || remoteAddr == nil {
+			continue
+		}
+
 		var msg controlMessage
 		if err := json.Unmarshal(buf[:n], &msg); err != nil {
+			// Ignore malformed datagrams safely
 			continue
 		}
 
@@ -143,6 +180,7 @@ func (s *Server) BroadcastNewChapter(mangaID string, chapter int32) error {
 
 	s.mu.RLock()
 	conn := s.conn
+	started := s.started && !s.stopped
 	targets := make([]*net.UDPAddr, 0, len(s.subscribers))
 	for _, addr := range s.subscribers {
 		cp := *addr
@@ -150,14 +188,13 @@ func (s *Server) BroadcastNewChapter(mangaID string, chapter int32) error {
 	}
 	s.mu.RUnlock()
 
-	if conn == nil {
-		return fmt.Errorf("UDP server is not started")
+	if !started || conn == nil {
+		return ErrNotRunning
 	}
 
 	for _, addr := range targets {
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if _, err := conn.WriteToUDP(payload, addr); err != nil {
-			// Unreachable/closed receiver: log/skip without crashing and prune stale target
 			s.Unsubscribe(addr)
 		}
 	}

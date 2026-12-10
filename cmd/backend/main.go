@@ -8,6 +8,7 @@ import (
 	"mangahub/internal/handler"
 	"mangahub/internal/repo"
 	"mangahub/internal/tcp"
+	"mangahub/internal/udp"
 	"os"
 
 	"github.com/gin-gonic/gin"
@@ -80,6 +81,23 @@ func main() {
 
 	catalogHandler := handler.NewCatalogHandler(catalogClient)
 
+	udpAddr := os.Getenv("MANGAHUB_UDP_ADDR")
+	if udpAddr == "" {
+		udpAddr = ":9091"
+	}
+	udpServer := udp.NewServer(udpAddr)
+	if err := udpServer.Start(); err != nil {
+		fmt.Println("UDP server error:", err)
+		return
+	}
+	defer func() {
+		if err := udpServer.Stop(); err != nil {
+			fmt.Println("UDP server stop error:", err)
+		}
+	}()
+	catalogHandler.SetUDPServer(udpServer)
+	fmt.Println("UDP server listening on:", udpServer.Addr())
+
 	var version string
 	err = db.QueryRow("SELECT sqlite_version()").Scan(&version)
 	if err != nil {
@@ -138,6 +156,7 @@ func main() {
 
 		api.GET("/manga", catalogHandler.SearchManga)
 		api.GET("/manga/:id", catalogHandler.GetManga)
+		api.POST("/admin/manga/:id/release", catalogHandler.ReleaseChapter)
 	}
 
 	fmt.Println("Starting Gin on port 8080")

@@ -6,6 +6,7 @@ import (
 
 	"mangahub/internal/catalog"
 	"mangahub/internal/models"
+	"mangahub/internal/udp"
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/codes"
@@ -13,7 +14,8 @@ import (
 )
 
 type CatalogHandler struct {
-	client *catalog.Client
+	client    *catalog.Client
+	udpServer *udp.Server
 }
 
 func NewCatalogHandler(client *catalog.Client) *CatalogHandler {
@@ -87,4 +89,43 @@ func writeCatalogError(c *gin.Context, err error) {
 	}
 
 	c.JSON(httpStatus, gin.H{"error": message})
+}
+
+// SetUDPServer connects the UDP broadcaster that sends chapter release alerts.
+func (h *CatalogHandler) SetUDPServer(udpServer *udp.Server) {
+	h.udpServer = udpServer
+}
+
+type releaseChapterRequest struct {
+	TotalChapters int32 `json:"total_chapters" binding:"required,min=1"`
+}
+
+func (h *CatalogHandler) ReleaseChapter(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid manga ID"})
+		return
+	}
+
+	var req releaseChapterRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "total_chapters must be a positive integer"})
+		return
+	}
+
+	resp, err := h.client.UpdateChapters(c.Request.Context(), id, req.TotalChapters)
+	if err != nil {
+		writeCatalogError(c, err)
+		return
+	}
+
+	if h.udpServer != nil {
+		_ = h.udpServer.BroadcastNewChapter(strconv.FormatInt(id, 10), resp.GetManga().GetTotalChapters())
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":        "chapter released",
+		"manga_id":       id,
+		"total_chapters": resp.GetManga().GetTotalChapters(),
+	})
 }
