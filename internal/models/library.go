@@ -15,3 +15,7 @@ type LibraryItem struct {
 	CurrentChapter int    `json:"current_chapter"`
 	Version        int    `json:"version"`
 }
+
+type ReleaseChapterRequest struct {
+	TotalChapters int32 `json:"total_chapters" binding:"required,min=1"`
+}

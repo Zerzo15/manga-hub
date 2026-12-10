@@ -17,10 +17,11 @@ import (
 type CatalogService interface {
 	SearchManga(ctx context.Context, query string) (*pb.SearchMangaResponse, error)
 	GetManga(ctx context.Context, id int64) (*pb.GetMangaResponse, error)
+	UpdateChapters(ctx context.Context, id int64, totalChapters int32) (*pb.UpdateChaptersResponse, error)
 }
 
 type CatalogHandler struct {
-	client    *catalog.Client
+	client    CatalogService
 	udpServer *udp.Server
 }
 
@@ -102,10 +103,6 @@ func (h *CatalogHandler) SetUDPServer(udpServer *udp.Server) {
 	h.udpServer = udpServer
 }
 
-type releaseChapterRequest struct {
-	TotalChapters int32 `json:"total_chapters" binding:"required,min=1"`
-}
-
 func (h *CatalogHandler) ReleaseChapter(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -113,7 +110,7 @@ func (h *CatalogHandler) ReleaseChapter(c *gin.Context) {
 		return
 	}
 
-	var req releaseChapterRequest
+	var req models.ReleaseChapterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "total_chapters must be a positive integer"})
 		return
@@ -125,13 +122,14 @@ func (h *CatalogHandler) ReleaseChapter(c *gin.Context) {
 		return
 	}
 
+	totalChapters := resp.GetManga().GetTotalChapters()
 	if h.udpServer != nil {
-		_ = h.udpServer.BroadcastNewChapter(strconv.FormatInt(id, 10), resp.GetManga().GetTotalChapters())
+		_ = h.udpServer.BroadcastNewChapter(strconv.FormatInt(id, 10), totalChapters)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message":        "chapter released",
 		"manga_id":       id,
-		"total_chapters": resp.GetManga().GetTotalChapters(),
+		"total_chapters": totalChapters,
 	})
 }
