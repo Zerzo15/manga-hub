@@ -18,36 +18,43 @@ import (
 var libraryStatusOptions = []string{"reading", "plan-to-read", "completed", "dropped"}
 
 type TUI struct {
-	app           *tview.Application
-	client        *APIClient
-	tcpAddr       string
-	udpAddr       string
-	wsURL         string
-	udpListener   *UDPListener
-	udpMu         sync.Mutex
-	chatClient    *WSChatClient
-	chatInput     *tview.InputField
-	chatMu        sync.Mutex
-	chatView      *tview.TextView
-	chatLines     []string
-	wsConnected   bool
-	wsRoom        string
-	alertsView    *tview.TextView
-	alertLines    []string
-	rootPages     *tview.Pages
-	contentPages  *tview.Pages
-	authStatusBar *tview.TextView
-	mainStatusBar *tview.TextView
-	navBar        *tview.TextView
-	libraryTable  *tview.Table
-	catalogTable  *tview.Table
-	catalogDetail *tview.TextView
-	statusView    *tview.TextView
-	catalogItems  []models.Manga
-	selectedManga *models.Manga
-	catalogQuery  string
-	username      string
-	tcpConnected  bool
+	app            *tview.Application
+	client         *APIClient
+	tcpAddr        string
+	udpAddr        string
+	wsURL          string
+	udpListener    *UDPListener
+	udpMu          sync.Mutex
+	udpSubscribed  bool
+	udpSubscribing bool
+	udpGen         uint64
+	tcpConn        net.Conn
+	tcpMu          sync.Mutex
+	tcpGen         uint64
+	chatClient     *WSChatClient
+	chatInput      *tview.InputField
+	chatMu         sync.Mutex
+	chatView       *tview.TextView
+	chatLines      []string
+	wsConnected    bool
+	wsRoom         string
+	alertsView     *tview.TextView
+	alertsControls *tview.Form
+	alertLines     []string
+	rootPages      *tview.Pages
+	contentPages   *tview.Pages
+	authStatusBar  *tview.TextView
+	mainStatusBar  *tview.TextView
+	navBar         *tview.TextView
+	libraryTable   *tview.Table
+	catalogTable   *tview.Table
+	catalogDetail  *tview.TextView
+	statusView     *tview.TextView
+	catalogItems   []models.Manga
+	selectedManga  *models.Manga
+	catalogQuery   string
+	username       string
+	tcpConnected   bool
 }
 
 func NewTUI(client *APIClient, tcpAddr, udpAddr, wsURL string) *TUI {
@@ -73,6 +80,7 @@ func NewTUI(client *APIClient, tcpAddr, udpAddr, wsURL string) *TUI {
 }
 
 func (ui *TUI) Run() error {
+	defer ui.stopTCPSync()
 	defer ui.stopWSChat()
 	defer ui.stopUDPNotify()
 	return ui.app.SetRoot(ui.rootPages, true).EnableMouse(true).Run()
@@ -166,7 +174,7 @@ func (ui *TUI) setupUI() {
 			ui.ensureWSChatConnected()
 		case '4':
 			ui.contentPages.SwitchToPage("notifications")
-			ui.app.SetFocus(ui.alertsView)
+			ui.app.SetFocus(ui.alertsControls)
 		case '5':
 			ui.contentPages.SwitchToPage("status")
 			ui.app.SetFocus(ui.statusView)
@@ -519,33 +527,90 @@ func (ui *TUI) refreshLibrary() {
 	})
 }
 
-func (ui *TUI) buildPlaceholder(title, message string) tview.Primitive {
-	view := tview.NewTextView().
-		SetDynamicColors(true).
-		SetTextAlign(tview.AlignCenter).
-		SetText("\n\n " + message)
-	view.SetBorder(true).SetTitle(" " + title + " ")
-	return view
-}
-
 func (ui *TUI) buildNotificationsScreen() tview.Primitive {
 	ui.alertsView = tview.NewTextView().SetDynamicColors(true).SetScrollable(true)
-	ui.alertsView.SetBorder(true).SetTitle(" Chapter Alerts ")
+	ui.alertsView.SetBorder(true).SetTitle(" Chapter Alerts - Unsubscribed ")
 	ui.alertsView.SetText("\n Waiting for chapter release alerts...")
-	return ui.alertsView
+
+	ui.alertsControls = tview.NewForm().
+		SetHorizontal(true).
+		AddButton("Subscribe", func() {
+			go ui.startUDPNotify()
+		}).
+		AddButton("Unsubscribe", func() {
+			ui.unsubscribeUDPNotify()
+		}).
+		AddButton("Clear", func() {
+			ui.alertLines = nil
+			ui.alertsView.SetText("\n Waiting for chapter release alerts...")
+		})
+	ui.alertsControls.SetBorder(true).SetTitle(" UDP Alert Controls (F2 switches focus) ")
+
+	layout := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(ui.alertsControls, 5, 0, true).
+		AddItem(ui.alertsView, 0, 1, false)
+
+	layout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyF2 {
+			if ui.alertsControls.HasFocus() {
+				ui.app.SetFocus(ui.alertsView)
+			} else {
+				ui.app.SetFocus(ui.alertsControls)
+			}
+			return nil
+		}
+		return event
+	})
+
+	return layout
 }
 
 func (ui *TUI) startUDPNotify() {
+	ui.udpMu.Lock()
+	if ui.udpListener != nil || ui.udpSubscribing {
+		ui.udpMu.Unlock()
+		ui.setStatus("[green]UDP alerts already subscribed on " + ui.udpAddr)
+		return
+	}
+	ui.udpSubscribing = true
+	ui.udpGen++
+	gen := ui.udpGen
+	ui.udpMu.Unlock()
+
 	listener, err := NewUDPListener(ui.udpAddr)
 	if err != nil {
+		ui.udpMu.Lock()
+		if ui.udpGen == gen {
+			ui.udpSubscribing = false
+		}
+		ui.udpMu.Unlock()
 		ui.setStatus("[red]UDP alerts unavailable: " + err.Error())
 		return
 	}
 
 	ui.udpMu.Lock()
+	if ui.udpGen != gen {
+		ui.udpSubscribing = false
+		ui.udpMu.Unlock()
+		_ = listener.Close()
+		return
+	}
 	ui.udpListener = listener
+	ui.udpSubscribed = true
+	ui.udpSubscribing = false
 	ui.udpMu.Unlock()
-	ui.setStatus("[green]UDP alerts subscribed on " + ui.udpAddr)
+
+	ui.app.QueueUpdateDraw(func() {
+		ui.udpMu.Lock()
+		active := ui.udpGen == gen && ui.udpListener == listener
+		ui.udpMu.Unlock()
+		if !active {
+			return
+		}
+		ui.alertsView.SetTitle(fmt.Sprintf(" Chapter Alerts - Subscribed (%s) ", ui.udpAddr))
+		ui.renderStatusText()
+		ui.mainStatusBar.SetText(" [green]UDP alerts subscribed on " + ui.udpAddr)
+	})
 
 	for ev := range listener.Events() {
 		line := fmt.Sprintf("[yellow]%s[-] New chapter: Manga #%s chapter %d",
@@ -557,10 +622,37 @@ func (ui *TUI) startUDPNotify() {
 			ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Chapter alert: Manga #%s chapter %d", ev.MangaID, ev.Chapter))
 		})
 	}
+
+	ui.udpMu.Lock()
+	isCurrent := ui.udpGen == gen && ui.udpListener == listener
+	if isCurrent {
+		ui.udpListener = nil
+		ui.udpSubscribed = false
+	}
+	ui.udpMu.Unlock()
+
+	if isCurrent {
+		ui.app.QueueUpdateDraw(func() {
+			ui.alertsView.SetTitle(" Chapter Alerts - Unsubscribed ")
+			ui.renderStatusText()
+		})
+	}
+}
+
+func (ui *TUI) unsubscribeUDPNotify() {
+	ui.stopUDPNotify()
+	ui.app.QueueUpdateDraw(func() {
+		ui.alertsView.SetTitle(" Chapter Alerts - Unsubscribed ")
+		ui.renderStatusText()
+		ui.mainStatusBar.SetText(" [yellow]UDP alerts unsubscribed")
+	})
 }
 
 func (ui *TUI) stopUDPNotify() {
 	ui.udpMu.Lock()
+	ui.udpGen++
+	ui.udpSubscribing = false
+	ui.udpSubscribed = false
 	listener := ui.udpListener
 	ui.udpListener = nil
 	ui.udpMu.Unlock()
@@ -573,7 +665,35 @@ func (ui *TUI) stopUDPNotify() {
 func (ui *TUI) buildStatusScreen() tview.Primitive {
 	ui.statusView.SetBorder(true).SetTitle(" System Status ")
 	ui.renderStatusText()
-	return ui.statusView
+
+	helpView := tview.NewTextView().SetDynamicColors(true).SetWordWrap(true)
+	helpView.SetBorder(true).SetTitle(" Keyboard Shortcuts & Help ")
+	helpView.SetText(
+		"\n [yellow][1][-] My Library   View library, add manga, update chapter progress (TCP sync)\n" +
+			" [yellow][2][-] Catalog      Search manga (gRPC), view details, add to library\n" +
+			" [yellow][3][-] Chat         Join WebSocket rooms (general, releases, offtopic)\n" +
+			" [yellow][4][-] Alerts       Subscribe/unsubscribe UDP chapter release notifications\n" +
+			" [yellow][5][-] Status       View live protocol connections and reconnect TCP\n" +
+			" [yellow][F2][-]             Cycle focus inside Catalog and Chat screens\n" +
+			" [yellow][Enter][-]          Select manga / Send chat message\n" +
+			" [yellow][q][-]              Quit MangaHub",
+	)
+
+	actions := tview.NewForm().
+		SetHorizontal(true).
+		AddButton("Reconnect TCP", func() {
+			ui.stopTCPSync()
+			go ui.startTCPSync()
+		}).
+		AddButton("Refresh Status", func() {
+			ui.renderStatusText()
+		})
+	actions.SetBorder(true).SetTitle(" Connection Actions ")
+
+	return tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(ui.statusView, 10, 0, false).
+		AddItem(actions, 5, 0, true).
+		AddItem(helpView, 0, 1, false)
 }
 
 func (ui *TUI) renderStatusText() {
@@ -581,27 +701,91 @@ func (ui *TUI) renderStatusText() {
 	if ui.tcpConnected {
 		tcpState = "[green]Connected[-]"
 	}
+
+	ui.udpMu.Lock()
+	udpSub := ui.udpSubscribed
+	ui.udpMu.Unlock()
+	udpState := "[yellow]Unsubscribed[-]"
+	if udpSub {
+		udpState = "[green]Subscribed[-]"
+	}
+
+	ui.chatMu.Lock()
+	wsConn := ui.wsConnected
+	wsRoom := ui.wsRoom
+	ui.chatMu.Unlock()
+	wsState := "[yellow]Disconnected[-]"
+	if wsConn {
+		wsState = fmt.Sprintf("[green]Connected (#%s)[-]", wsRoom)
+	}
+
 	user := ui.username
 	if user == "" {
 		user = "-"
 	}
 	ui.statusView.SetText(fmt.Sprintf(
-		"\n [yellow]Backend API:[-]  %s\n [yellow]User:[-]         %s\n [yellow]Session ID:[-]   %s\n [yellow]TCP Sync:[-]     %s (%s)",
+		"\n [yellow]Backend API:[-]     %s\n [yellow]User:[-]            %s\n [yellow]Session ID:[-]      %s\n [yellow]TCP Sync:[-]        %s (%s)\n [yellow]UDP Alerts:[-]      %s (%s)\n [yellow]WebSocket Chat:[-]  %s",
 		ui.client.BaseURL,
 		user,
 		ui.client.SessionID,
 		tcpState,
 		ui.tcpAddr,
+		udpState,
+		ui.udpAddr,
+		wsState,
 	))
 }
 
+func (ui *TUI) isCurrentTCPGen(gen uint64) bool {
+	ui.tcpMu.Lock()
+	defer ui.tcpMu.Unlock()
+	return ui.tcpGen == gen
+}
+
+func (ui *TUI) stopTCPSync() {
+	ui.tcpMu.Lock()
+	ui.tcpGen++
+	conn := ui.tcpConn
+	ui.tcpConn = nil
+	ui.tcpMu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
 func (ui *TUI) startTCPSync() {
-	conn, err := net.DialTimeout("tcp", ui.tcpAddr, 5*time.Second)
-	if err != nil {
-		ui.setStatus("[red]TCP sync unavailable: " + err.Error())
+	ui.tcpMu.Lock()
+	if ui.tcpConn != nil {
+		ui.tcpMu.Unlock()
 		return
 	}
-	defer conn.Close()
+	ui.tcpGen++
+	gen := ui.tcpGen
+	ui.tcpMu.Unlock()
+
+	conn, err := net.DialTimeout("tcp", ui.tcpAddr, 5*time.Second)
+	if err != nil {
+		if ui.isCurrentTCPGen(gen) {
+			ui.setStatus("[red]TCP sync unavailable: " + err.Error())
+		}
+		return
+	}
+	ui.tcpMu.Lock()
+	if ui.tcpGen != gen {
+		ui.tcpMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	ui.tcpConn = conn
+	ui.tcpMu.Unlock()
+	defer func() {
+		ui.tcpMu.Lock()
+		if ui.tcpConn == conn {
+			ui.tcpConn = nil
+		}
+		ui.tcpMu.Unlock()
+		_ = conn.Close()
+	}()
 
 	authPayload, err := json.Marshal(map[string]string{
 		"type":       "auth",
@@ -609,11 +793,15 @@ func (ui *TUI) startTCPSync() {
 		"session_id": ui.client.SessionID,
 	})
 	if err != nil {
-		ui.setStatus("[red]TCP authentication failed")
+		if ui.isCurrentTCPGen(gen) {
+			ui.setStatus("[red]TCP authentication failed")
+		}
 		return
 	}
 	if _, err := conn.Write(append(authPayload, '\n')); err != nil {
-		ui.setStatus("[red]TCP authentication failed: " + err.Error())
+		if ui.isCurrentTCPGen(gen) {
+			ui.setStatus("[red]TCP authentication failed: " + err.Error())
+		}
 		return
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -622,10 +810,12 @@ func (ui *TUI) startTCPSync() {
 
 	scanner := bufio.NewScanner(conn)
 	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
-			ui.setStatus("[red]TCP sync error: " + err.Error())
-		} else {
-			ui.setStatus("[red]TCP sync disconnected")
+		if ui.isCurrentTCPGen(gen) {
+			if err := scanner.Err(); err != nil {
+				ui.setStatus("[red]TCP sync error: " + err.Error())
+			} else {
+				ui.setStatus("[red]TCP sync disconnected")
+			}
 		}
 		return
 	}
@@ -634,15 +824,20 @@ func (ui *TUI) startTCPSync() {
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(scanner.Bytes(), &authResponse); err != nil || authResponse.Type != "auth_ok" {
-		message := authResponse.Message
-		if message == "" {
-			message = "authentication rejected"
+		if ui.isCurrentTCPGen(gen) {
+			message := authResponse.Message
+			if message == "" {
+				message = "authentication rejected"
+			}
+			ui.setStatus("[red]TCP sync: " + message)
 		}
-		ui.setStatus("[red]TCP sync: " + message)
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	ui.app.QueueUpdateDraw(func() {
+		if !ui.isCurrentTCPGen(gen) {
+			return
+		}
 		ui.tcpConnected = true
 		ui.renderStatusText()
 		ui.mainStatusBar.SetText(" [green]TCP sync connected")
@@ -664,11 +859,18 @@ func (ui *TUI) startTCPSync() {
 		}
 	}
 
+	if !ui.isCurrentTCPGen(gen) {
+		return
+	}
+
 	if err := scanner.Err(); err != nil {
 		ui.setStatus("[red]TCP sync error: " + err.Error())
 	}
 
 	ui.app.QueueUpdateDraw(func() {
+		if !ui.isCurrentTCPGen(gen) {
+			return
+		}
 		ui.tcpConnected = false
 		ui.renderStatusText()
 		ui.mainStatusBar.SetText(" [yellow]TCP sync disconnected")
