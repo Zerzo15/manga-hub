@@ -22,8 +22,15 @@ type TUI struct {
 	client        *APIClient
 	tcpAddr       string
 	udpAddr       string
+	wsURL         string
 	udpListener   *UDPListener
 	udpMu         sync.Mutex
+	chatClient    *WSChatClient
+	chatMu        sync.Mutex
+	chatView      *tview.TextView
+	chatLines     []string
+	wsConnected   bool
+	wsRoom        string
 	alertsView    *tview.TextView
 	alertLines    []string
 	rootPages     *tview.Pages
@@ -42,12 +49,13 @@ type TUI struct {
 	tcpConnected  bool
 }
 
-func NewTUI(client *APIClient, tcpAddr, udpAddr string) *TUI {
+func NewTUI(client *APIClient, tcpAddr, udpAddr, wsURL string) *TUI {
 	ui := &TUI{
 		app:           tview.NewApplication(),
 		client:        client,
 		tcpAddr:       tcpAddr,
 		udpAddr:       udpAddr,
+		wsURL:         wsURL,
 		rootPages:     tview.NewPages(),
 		contentPages:  tview.NewPages(),
 		authStatusBar: tview.NewTextView().SetDynamicColors(true),
@@ -56,6 +64,7 @@ func NewTUI(client *APIClient, tcpAddr, udpAddr string) *TUI {
 		libraryTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 		catalogTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 		catalogDetail: tview.NewTextView().SetDynamicColors(true).SetWordWrap(true),
+		chatView:      tview.NewTextView().SetDynamicColors(true).SetScrollable(true).SetWordWrap(true),
 		statusView:    tview.NewTextView().SetDynamicColors(true),
 	}
 	ui.setupUI()
@@ -63,6 +72,7 @@ func NewTUI(client *APIClient, tcpAddr, udpAddr string) *TUI {
 }
 
 func (ui *TUI) Run() error {
+	defer ui.stopWSChat()
 	defer ui.stopUDPNotify()
 	return ui.app.SetRoot(ui.rootPages, true).EnableMouse(true).Run()
 }
@@ -122,12 +132,12 @@ func (ui *TUI) setupUI() {
 		AddItem(authForm, 0, 1, true).
 		AddItem(ui.authStatusBar, 1, 0, false)
 
-	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog  [yellow][3][-] Chat (Pending)  [yellow][4][-] Alerts  [yellow][5][-] Status  [yellow][q][-] Quit")
+	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog  [yellow][3][-] Chat  [yellow][4][-] Alerts  [yellow][5][-] Status  [yellow][q][-] Quit")
 	ui.navBar.SetBorder(true).SetTitle(" MangaHub ")
 
 	ui.contentPages.AddPage("library", ui.buildLibraryScreen(), true, true)
 	ui.contentPages.AddPage("catalog", ui.buildCatalogScreen(), true, false)
-	ui.contentPages.AddPage("chat", ui.buildPlaceholder("Discussion Rooms", "Waiting for WebSocket Hub (/ws)..."), true, false)
+	ui.contentPages.AddPage("chat", ui.buildChatScreen(), true, false)
 	ui.contentPages.AddPage("notifications", ui.buildNotificationsScreen(), true, false)
 	ui.contentPages.AddPage("status", ui.buildStatusScreen(), true, false)
 
@@ -149,6 +159,7 @@ func (ui *TUI) setupUI() {
 			go ui.refreshCatalog(ui.catalogQuery)
 		case '3':
 			ui.contentPages.SwitchToPage("chat")
+			ui.ensureWSChatConnected()
 		case '4':
 			ui.contentPages.SwitchToPage("notifications")
 		case '5':

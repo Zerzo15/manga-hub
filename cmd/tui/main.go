@@ -21,8 +21,10 @@ func main() {
 		udpAddr = "localhost:9091"
 	}
 
+	wsURL := os.Getenv("MANGAHUB_WS_URL")
+
 	client := NewAPIClient(backendURL)
-	ui := NewTUI(client, tcpAddr, udpAddr)
+	ui := NewTUI(client, tcpAddr, udpAddr, wsURL)
 	if err := ui.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)
