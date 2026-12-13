@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"mangahub/internal/ws"
+
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 	_ "modernc.org/sqlite"
@@ -92,7 +94,7 @@ func main() {
 	if udpAddr == "" {
 		udpAddr = ":9091"
 	}
-	
+
 	udpServer := udp.NewServer(udpAddr)
 	if err := udpServer.Start(); err != nil {
 		fmt.Println("UDP server error:", err)
@@ -145,6 +147,10 @@ func main() {
 	fmt.Println("Created table!")
 
 	r := gin.Default()
+
+	wsHub := ws.NewHub()
+	wsHub.Start()
+	wsHub.RegisterRoutes(r, jwtService)
 
 	r.GET("/api/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})

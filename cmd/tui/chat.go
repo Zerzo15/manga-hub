@@ -228,11 +228,15 @@ func (ui *TUI) buildChatScreen() tview.Primitive {
 		}()
 	}
 
-	msgInput.SetDoneFunc(func(key tcell.Key) {
-		if key == tcell.KeyEnter {
+	// The form overwrites SetDoneFunc, so Enter is caught here instead.
+	msgInput.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyEnter {
 			sendMsg()
+			return nil
 		}
+		return event
 	})
+	ui.chatInput = msgInput
 
 	msgForm := tview.NewForm().
 		SetHorizontal(true).
@@ -262,6 +266,13 @@ func (ui *TUI) buildChatScreen() tview.Primitive {
 	})
 
 	return chatLayout
+}
+
+// focusChatInput gives the keyboard to the message field.
+func (ui *TUI) focusChatInput() {
+	if ui.chatInput != nil {
+		ui.app.SetFocus(ui.chatInput)
+	}
 }
 
 func (ui *TUI) ensureWSChatConnected() {
