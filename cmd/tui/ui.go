@@ -26,6 +26,7 @@ type TUI struct {
 	udpListener   *UDPListener
 	udpMu         sync.Mutex
 	chatClient    *WSChatClient
+	chatInput     *tview.InputField
 	chatMu        sync.Mutex
 	chatView      *tview.TextView
 	chatLines     []string
@@ -153,17 +154,22 @@ func (ui *TUI) setupUI() {
 		switch event.Rune() {
 		case '1':
 			ui.contentPages.SwitchToPage("library")
+			ui.app.SetFocus(ui.libraryTable)
 			go ui.refreshLibrary()
 		case '2':
 			ui.contentPages.SwitchToPage("catalog")
+			ui.app.SetFocus(ui.catalogTable)
 			go ui.refreshCatalog(ui.catalogQuery)
 		case '3':
 			ui.contentPages.SwitchToPage("chat")
+			ui.focusChatInput()
 			ui.ensureWSChatConnected()
 		case '4':
 			ui.contentPages.SwitchToPage("notifications")
+			ui.app.SetFocus(ui.alertsView)
 		case '5':
 			ui.contentPages.SwitchToPage("status")
+			ui.app.SetFocus(ui.statusView)
 		case 'q', 'Q':
 			ui.app.Stop()
 		}
