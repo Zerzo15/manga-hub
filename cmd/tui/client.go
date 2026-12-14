@@ -63,6 +63,12 @@ func NewAPIClient(baseURL string) *APIClient {
 	}
 }
 
+// ResetSession clears the active auth token and assigns a fresh session ID.
+func (c *APIClient) ResetSession() {
+	c.Token = ""
+	c.SessionID = uuid.NewString()
+}
+
 func (c *APIClient) Register(username, password string) error {
 	body, err := json.Marshal(models.AuthRequest{
 		Username: username,

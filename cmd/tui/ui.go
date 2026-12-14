@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -23,30 +24,44 @@ type TUI struct {
 	tcpAddr       string
 	udpAddr       string
 	wsURL         string
+	stopped       atomic.Bool
+	tcpMu         sync.Mutex
+	tcpConn       net.Conn
 	udpListener   *UDPListener
 	udpMu         sync.Mutex
 	chatClient    *WSChatClient
+	chatInput     *tview.InputField
 	chatMu        sync.Mutex
-	chatView      *tview.TextView
-	chatLines     []string
-	wsConnected   bool
-	wsRoom        string
-	alertsView    *tview.TextView
-	alertLines    []string
-	rootPages     *tview.Pages
-	contentPages  *tview.Pages
-	authStatusBar *tview.TextView
-	mainStatusBar *tview.TextView
-	navBar        *tview.TextView
-	libraryTable  *tview.Table
-	catalogTable  *tview.Table
-	catalogDetail *tview.TextView
-	statusView    *tview.TextView
-	catalogItems  []models.Manga
-	selectedManga *models.Manga
-	catalogQuery  string
-	username      string
-	tcpConnected  bool
+	chatView           *tview.TextView
+	chatLines          []string
+	wsConnected        bool
+	wsManualDisconnect bool
+	wsRoom             string
+	alertsView         *tview.TextView
+	alertLines         []string
+	rootPages          *tview.Pages
+	contentPages       *tview.Pages
+	authForm           *tview.Form
+	usernameField      *tview.InputField
+	passwordField      *tview.InputField
+	authStatusBar      *tview.TextView
+	mainStatusBar      *tview.TextView
+	navBar             *tview.Flex
+	navButtons         []*tview.Button
+	libraryTable       *tview.Table
+	catalogTable       *tview.Table
+	catalogDetail      *tview.TextView
+	searchInput        *tview.InputField
+	statusView         *tview.TextView
+	libraryItems       []models.LibraryItem
+	catalogItems       []models.Manga
+	selectedManga      *models.Manga
+	catalogQuery       string
+	catalogSeq         atomic.Uint64
+	detailSeq          atomic.Uint64
+	username           string
+	activeTab          string
+	tcpConnected       bool
 }
 
 func NewTUI(client *APIClient, tcpAddr, udpAddr, wsURL string) *TUI {
@@ -60,45 +75,71 @@ func NewTUI(client *APIClient, tcpAddr, udpAddr, wsURL string) *TUI {
 		contentPages:  tview.NewPages(),
 		authStatusBar: tview.NewTextView().SetDynamicColors(true),
 		mainStatusBar: tview.NewTextView().SetDynamicColors(true),
-		navBar:        tview.NewTextView().SetDynamicColors(true),
+		navBar:        tview.NewFlex().SetDirection(tview.FlexColumn),
 		libraryTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 		catalogTable:  tview.NewTable().SetBorders(true).SetSelectable(true, false),
 		catalogDetail: tview.NewTextView().SetDynamicColors(true).SetWordWrap(true),
 		chatView:      tview.NewTextView().SetDynamicColors(true).SetScrollable(true).SetWordWrap(true),
 		statusView:    tview.NewTextView().SetDynamicColors(true),
+		activeTab:     "library",
 	}
 	ui.setupUI()
 	return ui
 }
 
 func (ui *TUI) Run() error {
-	defer ui.stopWSChat()
-	defer ui.stopUDPNotify()
+	ui.stopped.Store(false)
+	defer func() {
+		ui.stopped.Store(true)
+		ui.closeWSChatClient()
+		ui.stopTCPSync()
+		ui.stopUDPNotify()
+	}()
 	return ui.app.SetRoot(ui.rootPages, true).EnableMouse(true).Run()
 }
 
+func (ui *TUI) queueUpdateDraw(fn func()) {
+	if ui.stopped.Load() {
+		return
+	}
+	ui.app.QueueUpdateDraw(fn)
+}
+
+func (ui *TUI) setStatusDirect(msg string) {
+	ui.mainStatusBar.SetText(" " + msg)
+}
+
 func (ui *TUI) setStatus(msg string) {
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
 		ui.mainStatusBar.SetText(" " + msg)
 	})
 }
 
 func (ui *TUI) setAuthStatus(msg string) {
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
 		ui.authStatusBar.SetText(" " + msg)
 	})
+}
+
+func (ui *TUI) quit() {
+	ui.stopped.Store(true)
+	ui.app.Stop()
 }
 
 func (ui *TUI) setupUI() {
 	ui.authStatusBar.SetText(" Welcome to MangaHub - Please log in or register")
 	ui.mainStatusBar.SetText(" Not connected")
 
-	var usernameInput, passwordInput string
-	authForm := tview.NewForm().
-		AddInputField("Username", "", 24, nil, func(t string) { usernameInput = strings.TrimSpace(t) }).
-		AddPasswordField("Password", "", 24, '*', func(t string) { passwordInput = t }).
+	ui.usernameField = tview.NewInputField().SetLabel("Username").SetFieldWidth(24)
+	ui.passwordField = tview.NewInputField().SetLabel("Password").SetFieldWidth(24).SetMaskCharacter('*')
+
+	ui.authForm = tview.NewForm().
+		AddFormItem(ui.usernameField).
+		AddFormItem(ui.passwordField).
 		AddButton("Login", func() {
-			if usernameInput == "" || passwordInput == "" {
+			u := strings.TrimSpace(ui.usernameField.GetText())
+			p := ui.passwordField.GetText()
+			if u == "" || p == "" {
 				ui.authStatusBar.SetText(" [red]Username and password are required")
 				return
 			}
@@ -109,10 +150,12 @@ func (ui *TUI) setupUI() {
 					return
 				}
 				ui.onAuthSuccess(u)
-			}(usernameInput, passwordInput)
+			}(u, p)
 		}).
 		AddButton("Register", func() {
-			if usernameInput == "" || passwordInput == "" {
+			u := strings.TrimSpace(ui.usernameField.GetText())
+			p := ui.passwordField.GetText()
+			if u == "" || p == "" {
 				ui.authStatusBar.SetText(" [red]Username and password are required")
 				return
 			}
@@ -123,17 +166,16 @@ func (ui *TUI) setupUI() {
 					return
 				}
 				ui.onAuthSuccess(u)
-			}(usernameInput, passwordInput)
+			}(u, p)
 		}).
-		AddButton("Quit", func() { ui.app.Stop() })
-	authForm.SetBorder(true).SetTitle(" MangaHub Authentication ")
+		AddButton("Quit", func() { ui.quit() })
+	ui.authForm.SetBorder(true).SetTitle(" MangaHub Authentication ")
 
 	authContainer := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(authForm, 0, 1, true).
+		AddItem(ui.authForm, 0, 1, true).
 		AddItem(ui.authStatusBar, 1, 0, false)
 
-	ui.navBar.SetText(" [yellow][1][-] My Library  [yellow][2][-] Catalog  [yellow][3][-] Chat  [yellow][4][-] Alerts  [yellow][5][-] Status  [yellow][q][-] Quit")
-	ui.navBar.SetBorder(true).SetTitle(" MangaHub ")
+	ui.buildNavBar()
 
 	ui.contentPages.AddPage("library", ui.buildLibraryScreen(), true, true)
 	ui.contentPages.AddPage("catalog", ui.buildCatalogScreen(), true, false)
@@ -146,26 +188,38 @@ func (ui *TUI) setupUI() {
 		AddItem(ui.contentPages, 0, 1, true).
 		AddItem(ui.mainStatusBar, 1, 0, false)
 
+	ui.app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyCtrlQ {
+			ui.quit()
+			return nil
+		}
+		return event
+	})
+
 	mainLayout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyF1 {
+			ui.focusNavBar()
+			return nil
+		}
 		if _, isInput := ui.app.GetFocus().(*tview.InputField); isInput {
 			return event
 		}
 		switch event.Rune() {
 		case '1':
-			ui.contentPages.SwitchToPage("library")
-			go ui.refreshLibrary()
+			ui.switchToLibrary()
+			return nil
 		case '2':
-			ui.contentPages.SwitchToPage("catalog")
-			go ui.refreshCatalog(ui.catalogQuery)
+			ui.switchToCatalog()
+			return nil
 		case '3':
-			ui.contentPages.SwitchToPage("chat")
-			ui.ensureWSChatConnected()
+			ui.switchToChat()
+			return nil
 		case '4':
-			ui.contentPages.SwitchToPage("notifications")
+			ui.switchToAlerts()
+			return nil
 		case '5':
-			ui.contentPages.SwitchToPage("status")
-		case 'q', 'Q':
-			ui.app.Stop()
+			ui.switchToStatus()
+			return nil
 		}
 		return event
 	})
@@ -174,10 +228,172 @@ func (ui *TUI) setupUI() {
 	ui.rootPages.AddPage("main", mainLayout, true, false)
 }
 
+func (ui *TUI) buildNavBar() {
+	ui.navBar.SetBorder(true).SetTitle(" MangaHub  [F1] Nav  [Ctrl+Q] Exit ")
+	ui.navButtons = nil
+
+	addNavButton := func(label string, bg tcell.Color, handler func()) {
+		btn := tview.NewButton(label).SetSelectedFunc(handler)
+		if bg != tcell.ColorDefault {
+			btn.SetStyle(tcell.StyleDefault.Background(bg).Foreground(tcell.ColorWhite))
+		}
+		ui.navButtons = append(ui.navButtons, btn)
+		ui.navBar.AddItem(btn, len(label)+2, 0, false)
+		ui.navBar.AddItem(nil, 1, 0, false)
+	}
+
+	addNavButton("1:Library", tcell.ColorDefault, ui.switchToLibrary)
+	addNavButton("2:Catalog", tcell.ColorDefault, ui.switchToCatalog)
+	addNavButton("3:Chat", tcell.ColorDefault, ui.switchToChat)
+	addNavButton("4:Alerts", tcell.ColorDefault, ui.switchToAlerts)
+	addNavButton("5:Status", tcell.ColorDefault, ui.switchToStatus)
+	ui.navBar.AddItem(nil, 0, 1, false)
+	addNavButton("Logout", tcell.ColorDarkBlue, ui.logout)
+
+	quitBtn := tview.NewButton("Quit").SetSelectedFunc(ui.quit)
+	quitBtn.SetStyle(tcell.StyleDefault.Background(tcell.ColorDarkRed).Foreground(tcell.ColorWhite))
+	ui.navButtons = append(ui.navButtons, quitBtn)
+	ui.navBar.AddItem(quitBtn, len("Quit")+2, 0, false)
+
+	ui.navBar.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if len(ui.navButtons) == 0 {
+			return event
+		}
+		currIdx := -1
+		for i, btn := range ui.navButtons {
+			if btn.HasFocus() {
+				currIdx = i
+				break
+			}
+		}
+		if currIdx < 0 {
+			return event
+		}
+		switch event.Key() {
+		case tcell.KeyTab, tcell.KeyRight:
+			ui.app.SetFocus(ui.navButtons[(currIdx+1)%len(ui.navButtons)])
+			return nil
+		case tcell.KeyBacktab, tcell.KeyLeft:
+			ui.app.SetFocus(ui.navButtons[(currIdx-1+len(ui.navButtons))%len(ui.navButtons)])
+			return nil
+		case tcell.KeyEscape:
+			ui.focusActiveTab()
+			return nil
+		}
+		return event
+	})
+}
+
+func (ui *TUI) focusNavBar() {
+	if len(ui.navButtons) > 0 {
+		ui.app.SetFocus(ui.navButtons[0])
+	}
+}
+
+func (ui *TUI) focusActiveTab() {
+	switch ui.activeTab {
+	case "catalog":
+		ui.app.SetFocus(ui.catalogTable)
+	case "chat":
+		ui.focusChatInput()
+	case "notifications":
+		ui.app.SetFocus(ui.alertsView)
+	case "status":
+		ui.app.SetFocus(ui.statusView)
+	default:
+		ui.app.SetFocus(ui.libraryTable)
+	}
+}
+
+func (ui *TUI) switchToLibrary() {
+	ui.activeTab = "library"
+	ui.contentPages.SwitchToPage("library")
+	ui.app.SetFocus(ui.libraryTable)
+	go ui.refreshLibrary()
+}
+
+func (ui *TUI) switchToCatalog() {
+	ui.activeTab = "catalog"
+	ui.contentPages.SwitchToPage("catalog")
+	ui.app.SetFocus(ui.catalogTable)
+	go ui.refreshCatalog(ui.catalogQuery)
+}
+
+func (ui *TUI) switchToChat() {
+	ui.activeTab = "chat"
+	ui.contentPages.SwitchToPage("chat")
+	ui.focusChatInput()
+	ui.ensureWSChatConnected()
+}
+
+func (ui *TUI) switchToAlerts() {
+	ui.activeTab = "notifications"
+	ui.contentPages.SwitchToPage("notifications")
+	ui.app.SetFocus(ui.alertsView)
+}
+
+func (ui *TUI) switchToStatus() {
+	ui.activeTab = "status"
+	ui.contentPages.SwitchToPage("status")
+	ui.app.SetFocus(ui.statusView)
+}
+
+func (ui *TUI) logout() {
+	ui.closeWSChatClient()
+	ui.stopTCPSync()
+	ui.stopUDPNotify()
+	ui.client.ResetSession()
+
+	ui.username = ""
+	ui.tcpConnected = false
+	ui.libraryItems = nil
+	ui.catalogItems = nil
+	ui.selectedManga = nil
+	ui.catalogQuery = ""
+	ui.catalogSeq.Add(1)
+	ui.detailSeq.Add(1)
+	ui.activeTab = "library"
+
+	ui.libraryTable.Clear()
+	ui.renderLibraryHeaders()
+	ui.catalogTable.Clear()
+	ui.renderCatalogHeaders()
+	ui.catalogDetail.SetText("\n Select a manga to view details.\n\n Tip: Press [yellow]F2[-] to switch focus between Search, Table, and Actions.")
+	if ui.searchInput != nil {
+		ui.searchInput.SetText("")
+	}
+
+	ui.chatMu.Lock()
+	ui.chatLines = nil
+	ui.wsRoom = ""
+	ui.wsManualDisconnect = false
+	ui.chatMu.Unlock()
+	ui.chatView.SetTitle(" Discussion - Disconnected ")
+	ui.chatView.SetText("\n Select a room and press Join, or switch to Chat [3] to connect.")
+
+	ui.alertLines = nil
+	if ui.alertsView != nil {
+		ui.alertsView.SetText("\n Waiting for chapter release alerts...")
+	}
+
+	ui.renderStatusText()
+	if ui.passwordField != nil {
+		ui.passwordField.SetText("")
+	}
+	ui.authStatusBar.SetText(" [yellow]Logged out. Please log in or register")
+	ui.mainStatusBar.SetText(" Not connected")
+	ui.contentPages.SwitchToPage("library")
+	ui.rootPages.SwitchToPage("auth")
+	ui.app.SetFocus(ui.authForm)
+}
+
 func (ui *TUI) onAuthSuccess(username string) {
-	ui.username = username
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
+		ui.username = username
+		ui.activeTab = "library"
+		ui.contentPages.SwitchToPage("library")
 		ui.rootPages.SwitchToPage("main")
+		ui.app.SetFocus(ui.libraryTable)
 		ui.renderStatusText()
 		ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Logged in as %s", username))
 	})
@@ -190,35 +406,37 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 	ui.libraryTable.SetBorder(true).SetTitle(" My Library ")
 	ui.renderLibraryHeaders()
 
-	var mangaIDStr, statusStr, chapStr string
-	statusStr = libraryStatusOptions[0]
+	statusStr := libraryStatusOptions[0]
+	mangaIDField := tview.NewInputField().SetLabel("Manga ID").SetFieldWidth(12)
+	chapField := tview.NewInputField().SetLabel("Chapter").SetFieldWidth(12)
 
 	actionForm := tview.NewForm().
-		AddInputField("Manga ID", "", 12, nil, func(t string) { mangaIDStr = strings.TrimSpace(t) }).
+		AddFormItem(mangaIDField).
 		AddDropDown("Status", libraryStatusOptions, 0, func(option string, _ int) { statusStr = option }).
-		AddInputField("Chapter", "", 12, nil, func(t string) { chapStr = strings.TrimSpace(t) }).
+		AddFormItem(chapField).
 		AddButton("Add Manga", func() {
-			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
+			mID, err := strconv.ParseInt(strings.TrimSpace(mangaIDField.GetText()), 10, 64)
 			if err != nil || mID <= 0 {
 				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
 			}
+			status := statusStr
 			go func() {
-				if _, err := ui.client.AddToLibrary(mID, statusStr); err != nil {
+				if _, err := ui.client.AddToLibrary(mID, status); err != nil {
 					ui.setStatus("[red]" + err.Error())
 					return
 				}
-				ui.setStatus(fmt.Sprintf("[green]Added Manga #%d (%s)", mID, statusStr))
+				ui.setStatus(fmt.Sprintf("[green]Added Manga #%d (%s)", mID, status))
 				ui.refreshLibrary()
 			}()
 		}).
 		AddButton("Update Chapter", func() {
-			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
+			mID, err := strconv.ParseInt(strings.TrimSpace(mangaIDField.GetText()), 10, 64)
 			if err != nil || mID <= 0 {
 				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
 			}
-			chap, err := strconv.Atoi(chapStr)
+			chap, err := strconv.Atoi(strings.TrimSpace(chapField.GetText()))
 			if err != nil || chap < 0 {
 				ui.mainStatusBar.SetText(" [red]Enter a valid non-negative Chapter")
 				return
@@ -233,7 +451,7 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 			}()
 		}).
 		AddButton("Delete Manga", func() {
-			mID, err := strconv.ParseInt(mangaIDStr, 10, 64)
+			mID, err := strconv.ParseInt(strings.TrimSpace(mangaIDField.GetText()), 10, 64)
 			if err != nil || mID <= 0 {
 				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
@@ -250,9 +468,38 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 		AddButton("Refresh", func() { go ui.refreshLibrary() })
 	actionForm.SetBorder(true).SetTitle(" Manage Library ")
 
-	return tview.NewFlex().
-		AddItem(ui.libraryTable, 0, 2, false).
-		AddItem(actionForm, 0, 1, true)
+	ui.libraryTable.SetSelectedFunc(func(row, _ int) {
+		idx := row - 1
+		if idx < 0 || idx >= len(ui.libraryItems) {
+			return
+		}
+		item := ui.libraryItems[idx]
+		mangaIDField.SetText(strconv.FormatInt(item.MangaID, 10))
+		chapField.SetText(strconv.Itoa(item.CurrentChapter))
+		ui.app.SetFocus(actionForm)
+	})
+
+	libraryLayout := tview.NewFlex().
+		AddItem(ui.libraryTable, 0, 2, true).
+		AddItem(actionForm, 0, 1, false)
+
+	focusOrder := []tview.Primitive{ui.libraryTable, actionForm}
+	libraryLayout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyF2 {
+			nextIdx := 0
+			for i, p := range focusOrder {
+				if p.HasFocus() {
+					nextIdx = (i + 1) % len(focusOrder)
+					break
+				}
+			}
+			ui.app.SetFocus(focusOrder[nextIdx])
+			return nil
+		}
+		return event
+	})
+
+	return libraryLayout
 }
 
 func (ui *TUI) buildCatalogScreen() tview.Primitive {
@@ -268,18 +515,32 @@ func (ui *TUI) buildCatalogScreen() tview.Primitive {
 		SetChangedFunc(func(t string) {
 			ui.catalogQuery = strings.TrimSpace(t)
 		})
+	ui.searchInput = searchInput
+
+	triggerSearch := func() {
+		query := strings.TrimSpace(searchInput.GetText())
+		ui.catalogQuery = query
+		ui.setStatusDirect("[yellow]Searching catalog...")
+		go ui.refreshCatalog(query)
+	}
+
+	// The form overwrites SetDoneFunc, so Enter is caught here instead.
+	searchInput.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyEnter {
+			triggerSearch()
+			return nil
+		}
+		return event
+	})
 
 	searchForm := tview.NewForm().
 		SetHorizontal(true).
 		AddFormItem(searchInput).
-		AddButton("Search", func() {
-			ui.setStatus("[yellow]Searching catalog...")
-			go ui.refreshCatalog(ui.catalogQuery)
-		}).
+		AddButton("Search", triggerSearch).
 		AddButton("Show All", func() {
 			searchInput.SetText("")
 			ui.catalogQuery = ""
-			ui.setStatus("[yellow]Loading full catalog...")
+			ui.setStatusDirect("[yellow]Loading full catalog...")
 			go ui.refreshCatalog("")
 		})
 	searchForm.SetBorder(true).SetTitle(" Search Catalog (Title / Author / Genre) ")
@@ -381,8 +642,12 @@ func (ui *TUI) renderCatalogHeaders() {
 }
 
 func (ui *TUI) refreshCatalog(query string) {
+	seq := ui.catalogSeq.Add(1)
 	items, err := ui.client.SearchManga(query)
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
+		if ui.catalogSeq.Load() != seq {
+			return
+		}
 		ui.applyCatalogSearchResults(items, err)
 	})
 }
@@ -435,8 +700,12 @@ func (ui *TUI) applyCatalogSearchResults(items []models.Manga, err error) {
 }
 
 func (ui *TUI) fetchMangaDetails(id int64) {
+	seq := ui.detailSeq.Add(1)
 	manga, err := ui.client.GetManga(id)
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
+		if ui.detailSeq.Load() != seq {
+			return
+		}
 		if err != nil {
 			ui.mainStatusBar.SetText(" [red]Catalog detail error: " + err.Error())
 			return
@@ -481,33 +750,53 @@ func formatMangaDetail(m models.Manga) string {
 }
 
 func (ui *TUI) renderLibraryHeaders() {
-	headers := []string{"Manga ID", "Status", "Current Chapter", "Sync Version"}
+	headers := []string{"Manga ID", "Manga Name", "Status", "Current Chapter", "Sync Version"}
 	for col, h := range headers {
+		expansion := 1
+		if col == 1 {
+			expansion = 2
+		}
 		ui.libraryTable.SetCell(0, col, tview.NewTableCell(h).
 			SetTextColor(tcell.ColorYellow).
 			SetSelectable(false).
-			SetExpansion(1))
+			SetExpansion(expansion))
 	}
 }
 
 func (ui *TUI) refreshLibrary() {
 	items, err := ui.client.GetLibrary()
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
 		if err != nil {
 			ui.mainStatusBar.SetText(" [red]Library error: " + err.Error())
 			return
 		}
+		ui.libraryItems = items
 		ui.libraryTable.Clear()
 		ui.renderLibraryHeaders()
 		for row, item := range items {
+			title := item.MangaTitle
+			if title == "" {
+				title = "-"
+			}
 			values := []string{
 				strconv.FormatInt(item.MangaID, 10),
+				title,
 				item.Status,
 				strconv.Itoa(item.CurrentChapter),
 				strconv.Itoa(item.Version),
 			}
 			for col, value := range values {
-				ui.libraryTable.SetCell(row+1, col, tview.NewTableCell(value).SetExpansion(1))
+				expansion := 1
+				maxWidth := 0
+				if col == 1 {
+					expansion = 2
+					maxWidth = 32
+				}
+				cell := tview.NewTableCell(tview.Escape(value)).SetExpansion(expansion)
+				if maxWidth > 0 {
+					cell.SetMaxWidth(maxWidth)
+				}
+				ui.libraryTable.SetCell(row+1, col, cell)
 			}
 		}
 	})
@@ -544,7 +833,7 @@ func (ui *TUI) startUDPNotify() {
 	for ev := range listener.Events() {
 		line := fmt.Sprintf("[yellow]%s[-] New chapter: Manga #%s chapter %d",
 			time.Now().Format("15:04:05"), tview.Escape(ev.MangaID), ev.Chapter)
-		ui.app.QueueUpdateDraw(func() {
+		ui.queueUpdateDraw(func() {
 			ui.alertLines = append(ui.alertLines, line)
 			ui.alertsView.SetText(strings.Join(ui.alertLines, "\n"))
 			ui.alertsView.ScrollToEnd()
@@ -595,7 +884,22 @@ func (ui *TUI) startTCPSync() {
 		ui.setStatus("[red]TCP sync unavailable: " + err.Error())
 		return
 	}
-	defer conn.Close()
+
+	ui.tcpMu.Lock()
+	if ui.tcpConn != nil {
+		_ = ui.tcpConn.Close()
+	}
+	ui.tcpConn = conn
+	ui.tcpMu.Unlock()
+
+	defer func() {
+		ui.tcpMu.Lock()
+		if ui.tcpConn == conn {
+			ui.tcpConn = nil
+		}
+		ui.tcpMu.Unlock()
+		_ = conn.Close()
+	}()
 
 	authPayload, err := json.Marshal(map[string]string{
 		"type":       "auth",
@@ -616,6 +920,12 @@ func (ui *TUI) startTCPSync() {
 
 	scanner := bufio.NewScanner(conn)
 	if !scanner.Scan() {
+		ui.tcpMu.Lock()
+		isCurrent := ui.tcpConn == conn
+		ui.tcpMu.Unlock()
+		if !isCurrent {
+			return
+		}
 		if err := scanner.Err(); err != nil {
 			ui.setStatus("[red]TCP sync error: " + err.Error())
 		} else {
@@ -636,7 +946,7 @@ func (ui *TUI) startTCPSync() {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
 		ui.tcpConnected = true
 		ui.renderStatusText()
 		ui.mainStatusBar.SetText(" [green]TCP sync connected")
@@ -658,13 +968,35 @@ func (ui *TUI) startTCPSync() {
 		}
 	}
 
+	ui.tcpMu.Lock()
+	isCurrent := ui.tcpConn == conn
+	if isCurrent {
+		ui.tcpConn = nil
+	}
+	ui.tcpMu.Unlock()
+
+	if !isCurrent {
+		return
+	}
+
 	if err := scanner.Err(); err != nil {
 		ui.setStatus("[red]TCP sync error: " + err.Error())
 	}
 
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
 		ui.tcpConnected = false
 		ui.renderStatusText()
 		ui.mainStatusBar.SetText(" [yellow]TCP sync disconnected")
 	})
+}
+
+func (ui *TUI) stopTCPSync() {
+	ui.tcpMu.Lock()
+	conn := ui.tcpConn
+	ui.tcpConn = nil
+	ui.tcpMu.Unlock()
+
+	if conn != nil {
+		_ = conn.Close()
+	}
 }

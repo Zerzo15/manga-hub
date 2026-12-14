@@ -54,7 +54,8 @@ func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 		return
 	}
 
-	if _, err := h.catalogClient.GetManga(c.Request.Context(), req.MangaID); err != nil {
+	mangaResp, err := h.catalogClient.GetManga(c.Request.Context(), req.MangaID)
+	if err != nil {
 		writeCatalogError(c, err)
 		return
 	}
@@ -77,6 +78,7 @@ func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 
 	c.JSON(http.StatusCreated, models.LibraryItem{
 		MangaID:        req.MangaID,
+		MangaTitle:     mangaResp.GetManga().GetTitle(),
 		Status:         req.Status,
 		CurrentChapter: 0,
 		Version:        1,
@@ -98,9 +100,30 @@ func (h *LibraryHandler) GetLibrary(c *gin.Context) {
 
 	if items == nil {
 		items = []models.LibraryItem{}
+	} else {
+		h.populateMangaTitles(c.Request.Context(), items)
 	}
 
 	c.JSON(http.StatusOK, items)
+}
+
+func (h *LibraryHandler) populateMangaTitles(ctx context.Context, items []models.LibraryItem) {
+	if h.catalogClient == nil || len(items) == 0 {
+		return
+	}
+
+	titles := make(map[int64]string, len(items))
+	for i := range items {
+		title, seen := titles[items[i].MangaID]
+		if !seen {
+			resp, err := h.catalogClient.GetManga(ctx, items[i].MangaID)
+			if err == nil && resp.GetManga() != nil {
+				title = resp.GetManga().GetTitle()
+			}
+			titles[items[i].MangaID] = title
+		}
+		items[i].MangaTitle = title
+	}
 }
 
 func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
