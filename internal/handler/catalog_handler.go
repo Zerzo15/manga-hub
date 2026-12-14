@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"time"
 
 	"mangahub/internal/models"
 	"mangahub/internal/udp"
@@ -13,6 +14,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+const catalogRPCTimeout = 3 * time.Second
 
 type CatalogService interface {
 	SearchManga(ctx context.Context, query string) (*pb.SearchMangaResponse, error)
@@ -30,7 +33,10 @@ func NewCatalogHandler(client CatalogService) *CatalogHandler {
 }
 
 func (h *CatalogHandler) SearchManga(c *gin.Context) {
-	response, err := h.client.SearchManga(c.Request.Context(), c.Query("q"))
+	ctx, cancel := context.WithTimeout(c.Request.Context(), catalogRPCTimeout)
+	defer cancel()
+
+	response, err := h.client.SearchManga(ctx, c.Query("q"))
 	if err != nil {
 		writeCatalogError(c, err)
 		return
@@ -58,7 +64,10 @@ func (h *CatalogHandler) GetManga(c *gin.Context) {
 		return
 	}
 
-	response, err := h.client.GetManga(c.Request.Context(), id)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), catalogRPCTimeout)
+	defer cancel()
+
+	response, err := h.client.GetManga(ctx, id)
 	if err != nil {
 		writeCatalogError(c, err)
 		return
@@ -116,7 +125,10 @@ func (h *CatalogHandler) ReleaseChapter(c *gin.Context) {
 		return
 	}
 
-	resp, err := h.client.UpdateChapters(c.Request.Context(), id, req.TotalChapters)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), catalogRPCTimeout)
+	defer cancel()
+
+	resp, err := h.client.UpdateChapters(ctx, id, req.TotalChapters)
 	if err != nil {
 		writeCatalogError(c, err)
 		return

@@ -75,24 +75,7 @@ func setupTestRouter(t *testing.T, cat *mockCatalog, tcpSrv *tcp.Server, jwtSvc 
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	schema := `
-	CREATE TABLE users (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		username TEXT NOT NULL UNIQUE,
-		password TEXT NOT NULL,
-		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-	);
-	CREATE TABLE user_library (
-		user_id INTEGER NOT NULL,
-		manga_id INTEGER NOT NULL,
-		status TEXT NOT NULL,
-		current_chap INTEGER DEFAULT 0,
-		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		version INTEGER DEFAULT 1,
-		PRIMARY KEY (user_id, manga_id),
-		FOREIGN KEY (user_id) REFERENCES users(id)
-	);`
-	if _, err := db.Exec(schema); err != nil {
+	if err := repo.InitBackendSchema(db); err != nil {
 		t.Fatalf("init schema failed: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO users (id, username, password) VALUES (1, 'alice', 'hash')`); err != nil {
