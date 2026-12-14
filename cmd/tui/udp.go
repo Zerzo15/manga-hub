@@ -10,16 +10,29 @@ import (
 	"mangahub/internal/udp"
 )
 
+const defaultUDPResubscribeInterval = 30 * time.Second
+
 // UDPListener subscribes to the UDP alert server and turns datagrams into events.
 type UDPListener struct {
-	conn      *net.UDPConn
-	events    chan udp.ReleaseEvent
-	done      chan struct{}
-	closeOnce sync.Once
+	conn                *net.UDPConn
+	events              chan udp.ReleaseEvent
+	done                chan struct{}
+	resubscribeInterval time.Duration
+	writeMu             sync.Mutex
+	closeOnce           sync.Once
 }
 
 // NewUDPListener dials the server, sends the subscribe datagram and starts reading.
 func NewUDPListener(serverAddr string) (*UDPListener, error) {
+	return NewUDPListenerWithInterval(serverAddr, defaultUDPResubscribeInterval)
+}
+
+// NewUDPListenerWithInterval dials the server and re-subscribes on the given interval.
+func NewUDPListenerWithInterval(serverAddr string, interval time.Duration) (*UDPListener, error) {
+	if interval <= 0 {
+		interval = defaultUDPResubscribeInterval
+	}
+
 	raddr, err := net.ResolveUDPAddr("udp", serverAddr)
 	if err != nil {
 		return nil, fmt.Errorf("resolve UDP address: %w", err)
@@ -31,18 +44,48 @@ func NewUDPListener(serverAddr string) (*UDPListener, error) {
 	}
 
 	l := &UDPListener{
-		conn:   conn,
-		events: make(chan udp.ReleaseEvent, 16),
-		done:   make(chan struct{}),
+		conn:                conn,
+		events:              make(chan udp.ReleaseEvent, 16),
+		done:                make(chan struct{}),
+		resubscribeInterval: interval,
 	}
 
-	if _, err := conn.Write([]byte(`{"type":"subscribe"}`)); err != nil {
+	if err := l.sendControl(`{"type":"subscribe"}`); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("send subscribe: %w", err)
 	}
 
 	go l.readLoop()
+	go l.resubscribeLoop()
 	return l, nil
+}
+
+func (l *UDPListener) sendControl(payload string) error {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	_ = l.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_, err := l.conn.Write([]byte(payload))
+	return err
+}
+
+func (l *UDPListener) resubscribeLoop() {
+	ticker := time.NewTicker(l.resubscribeInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-l.done:
+			return
+		case <-ticker.C:
+			if err := l.sendControl(`{"type":"subscribe"}`); err != nil {
+				select {
+				case <-l.done:
+					return
+				default:
+				}
+			}
+		}
+	}
 }
 
 // Events returns the channel of chapter release alerts.
@@ -55,7 +98,7 @@ func (l *UDPListener) Close() error {
 	var closeErr error
 	l.closeOnce.Do(func() {
 		close(l.done)
-		_, _ = l.conn.Write([]byte(`{"type":"unsubscribe"}`))
+		_ = l.sendControl(`{"type":"unsubscribe"}`)
 		closeErr = l.conn.Close()
 	})
 	return closeErr
