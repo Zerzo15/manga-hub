@@ -60,7 +60,10 @@ func main() {
 		return
 	}
 
-	tcpAddr := os.Getenv("TCP_ADDR")
+	tcpAddr := os.Getenv("MANGAHUB_TCP_ADDR")
+	if tcpAddr == "" {
+		tcpAddr = os.Getenv("TCP_ADDR")
+	}
 	if tcpAddr == "" {
 		tcpAddr = ":9090"
 	}
@@ -175,7 +178,10 @@ func main() {
 		api.POST("/admin/manga/:id/release", catalogHandler.ReleaseChapter)
 	}
 
-	httpAddr := os.Getenv("HTTP_ADDR")
+	httpAddr := os.Getenv("MANGAHUB_HTTP_ADDR")
+	if httpAddr == "" {
+		httpAddr = os.Getenv("HTTP_ADDR")
+	}
 	if httpAddr == "" {
 		httpAddr = os.Getenv("GIN_ADDR")
 	}
