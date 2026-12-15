@@ -38,5 +38,3 @@ go.work.sum
 *.db
 *.db-journal
 *.db-wal
-
-PLAN.md

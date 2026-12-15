@@ -188,12 +188,29 @@ func (ui *TUI) buildChatScreen() tview.Primitive {
 			selectedRoom = option
 		}).
 		AddButton("Join / Switch", func() {
+			ui.chatMu.Lock()
+			ui.wsManualDisconnect = false
+			ui.chatMu.Unlock()
 			room := selectedRoom
 			go ui.connectWSChat(room)
 		}).
 		AddButton("Disconnect", func() {
-			ui.stopWSChat()
-			ui.appendChatLine("[yellow]Disconnected from discussion room[-]")
+			ui.chatMu.Lock()
+			ui.wsManualDisconnect = true
+			ui.chatMu.Unlock()
+			hadClient, room := ui.closeWSChatClient()
+			if !hadClient {
+				ui.setStatusDirect("[yellow]Already disconnected from chat")
+				return
+			}
+			if room != "" {
+				ui.chatView.SetTitle(fmt.Sprintf(" Discussion #%s - Disconnected ", room))
+			} else {
+				ui.chatView.SetTitle(" Discussion - Disconnected ")
+			}
+			ui.renderStatusText()
+			ui.appendChatLineDirect("[yellow]* Disconnected from discussion room (press Join / Switch to reconnect)[-]")
+			ui.setStatusDirect("[yellow]Disconnected from chat")
 		})
 	roomForm.SetBorder(true).SetTitle(" Discussion Room (F2 switches focus) ")
 
@@ -216,7 +233,7 @@ func (ui *TUI) buildChatScreen() tview.Primitive {
 		ui.chatMu.Unlock()
 
 		if client == nil {
-			ui.setStatus("[red]Not connected to a chat room — press Join first")
+			ui.setStatusDirect("[red]Not connected to a chat room — press Join first")
 			return
 		}
 		msgInput.SetText("")
@@ -278,9 +295,10 @@ func (ui *TUI) focusChatInput() {
 func (ui *TUI) ensureWSChatConnected() {
 	ui.chatMu.Lock()
 	alreadyConnected := ui.chatClient != nil
+	manualDisconnect := ui.wsManualDisconnect
 	room := ui.wsRoom
 	ui.chatMu.Unlock()
-	if alreadyConnected {
+	if alreadyConnected || manualDisconnect {
 		return
 	}
 	if room == "" {
@@ -315,7 +333,7 @@ func (ui *TUI) connectWSChat(room string) {
 	ui.wsConnected = true
 	ui.chatMu.Unlock()
 
-	ui.app.QueueUpdateDraw(func() {
+	ui.queueUpdateDraw(func() {
 		ui.chatView.SetTitle(fmt.Sprintf(" Discussion #%s - Connected ", room))
 		ui.renderStatusText()
 		ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Connected to chat room #%s", room))
@@ -342,7 +360,7 @@ func (ui *TUI) connectWSChat(room string) {
 	ui.chatMu.Unlock()
 
 	if isCurrent {
-		ui.app.QueueUpdateDraw(func() {
+		ui.queueUpdateDraw(func() {
 			ui.chatView.SetTitle(fmt.Sprintf(" Discussion #%s - Disconnected ", room))
 			ui.renderStatusText()
 			ui.mainStatusBar.SetText(fmt.Sprintf(" [yellow]Disconnected from chat room #%s", room))
@@ -351,7 +369,7 @@ func (ui *TUI) connectWSChat(room string) {
 	}
 }
 
-func (ui *TUI) stopWSChat() {
+func (ui *TUI) closeWSChatClient() (bool, string) {
 	ui.chatMu.Lock()
 	client := ui.chatClient
 	room := ui.wsRoom
@@ -359,9 +377,17 @@ func (ui *TUI) stopWSChat() {
 	ui.wsConnected = false
 	ui.chatMu.Unlock()
 
-	if client != nil {
-		_ = client.Close()
-		ui.app.QueueUpdateDraw(func() {
+	if client == nil {
+		return false, room
+	}
+	_ = client.Close()
+	return true, room
+}
+
+func (ui *TUI) stopWSChat() {
+	hadClient, room := ui.closeWSChatClient()
+	if hadClient {
+		ui.queueUpdateDraw(func() {
 			if room != "" {
 				ui.chatView.SetTitle(fmt.Sprintf(" Discussion #%s - Disconnected ", room))
 			} else {
@@ -372,14 +398,18 @@ func (ui *TUI) stopWSChat() {
 	}
 }
 
+func (ui *TUI) appendChatLineDirect(line string) {
+	ui.chatLines = append(ui.chatLines, line)
+	if len(ui.chatLines) > 200 {
+		ui.chatLines = ui.chatLines[len(ui.chatLines)-200:]
+	}
+	ui.chatView.SetText(strings.Join(ui.chatLines, "\n"))
+	ui.chatView.ScrollToEnd()
+}
+
 func (ui *TUI) appendChatLine(line string) {
-	ui.app.QueueUpdateDraw(func() {
-		ui.chatLines = append(ui.chatLines, line)
-		if len(ui.chatLines) > 200 {
-			ui.chatLines = ui.chatLines[len(ui.chatLines)-200:]
-		}
-		ui.chatView.SetText(strings.Join(ui.chatLines, "\n"))
-		ui.chatView.ScrollToEnd()
+	ui.queueUpdateDraw(func() {
+		ui.appendChatLineDirect(line)
 	})
 }
 

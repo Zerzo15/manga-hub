@@ -216,6 +216,22 @@ func TestLibraryProgressAndTCPSyncIntegration(t *testing.T) {
 		t.Fatalf("expected 201 on add, got %d: %s", w.Code, w.Body.String())
 	}
 
+	// GET /api/library includes manga_title from catalog.
+	req = httptest.NewRequest(http.MethodGet, "/api/library", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on get library, got %d: %s", w.Code, w.Body.String())
+	}
+	var libItems []models.LibraryItem
+	if err := json.Unmarshal(w.Body.Bytes(), &libItems); err != nil {
+		t.Fatalf("unmarshal library response: %v", err)
+	}
+	if len(libItems) != 1 || libItems[0].MangaID != 1 || libItems[0].MangaTitle != "One Piece" {
+		t.Fatalf("expected library item with manga_title='One Piece', got %+v", libItems)
+	}
+
 	// Duplicate add -> 409 Conflict.
 	req = httptest.NewRequest(http.MethodPost, "/api/library", bytes.NewReader(addBody))
 	req.Header.Set("Authorization", "Bearer "+token)

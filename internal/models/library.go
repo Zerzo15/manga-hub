@@ -11,6 +11,7 @@ type UpdateProgressRequest struct {
 
 type LibraryItem struct {
 	MangaID        int64  `json:"manga_id"`
+	MangaTitle     string `json:"manga_title,omitempty"`
 	Status         string `json:"status"`
 	CurrentChapter int    `json:"current_chapter"`
 	Version        int    `json:"version"`
