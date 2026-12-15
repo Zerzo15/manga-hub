@@ -181,3 +181,76 @@ func TestReleaseChapterRejectsBadInput(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseChapterCatalogUnavailableDoesNotNotifyUDP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+
+	catalogRepo := repo.NewCatalogRepo(db)
+	if err := catalogRepo.InitSchema(); err != nil {
+		t.Fatalf("init schema: %v", err)
+	}
+	if err := catalogRepo.SeedIfEmpty(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen grpc: %v", err)
+	}
+	grpcServer := grpc.NewServer()
+	pb.RegisterCatalogServiceServer(grpcServer, catalog.NewServer(catalogRepo))
+	go func() {
+		_ = grpcServer.Serve(lis)
+	}()
+
+	client, err := catalog.NewClient(lis.Addr().String())
+	if err != nil {
+		t.Fatalf("catalog client: %v", err)
+	}
+	defer client.Close()
+
+	udpServer := udp.NewServer("127.0.0.1:0")
+	if err := udpServer.Start(); err != nil {
+		t.Fatalf("start udp: %v", err)
+	}
+	defer udpServer.Stop()
+
+	h := NewCatalogHandler(client)
+	h.SetUDPServer(udpServer)
+
+	listener := subscribeUDP(t, udpServer.Addr())
+	defer listener.Close()
+	waitSubscribers(t, udpServer, 1)
+
+	// Stop the catalog gRPC server before calling release.
+	grpcServer.Stop()
+	_ = lis.Close()
+
+	router := gin.New()
+	router.POST("/api/admin/manga/:id/release", h.ReleaseChapter)
+
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/manga/1/release", bytes.NewReader([]byte(`{"total_chapters":1200}`)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if time.Since(start) > 4*time.Second {
+		t.Fatalf("release with stopped catalog took too long: %v", time.Since(start))
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when catalog is stopped, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	_ = listener.SetReadDeadline(time.Now().Add(350 * time.Millisecond))
+	buf := make([]byte, 512)
+	if n, err := listener.Read(buf); err == nil {
+		t.Fatalf("expected no UDP notification when gRPC fails, got %s", string(buf[:n]))
+	}
+}
