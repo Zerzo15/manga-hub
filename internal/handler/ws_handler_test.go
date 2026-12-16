@@ -1,4 +1,4 @@
-package ws
+package handler
 
 import (
 	"net/http"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mangahub/internal/auth"
+	"mangahub/internal/ws"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -22,7 +23,7 @@ type serverEvent struct {
 	TS      string `json:"ts"`
 }
 
-func newTestBackend(t *testing.T) (string, *auth.JWTService, *Hub) {
+func newTestBackend(t *testing.T) (string, *auth.JWTService, *ws.Server) {
 	t.Helper()
 
 	t.Setenv("JWT_SECRET", "test-secret")
@@ -33,17 +34,18 @@ func newTestBackend(t *testing.T) (string, *auth.JWTService, *Hub) {
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	hub := NewHub()
-	hub.Start()
-	hub.RegisterRoutes(router, jwtService)
+	wsServer := ws.NewServer()
+	wsServer.Start()
+	wsHandler := NewWSHandler(wsServer, jwtService)
+	router.GET("/ws", wsHandler.HandleUpgrade)
 
-	server := httptest.NewServer(router)
+	httpServer := httptest.NewServer(router)
 	t.Cleanup(func() {
-		server.Close()
-		hub.Stop()
+		httpServer.Close()
+		wsServer.Stop()
 	})
 
-	return "ws" + strings.TrimPrefix(server.URL, "http") + "/ws", jwtService, hub
+	return "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws", jwtService, wsServer
 }
 
 func mustToken(t *testing.T, jwtService *auth.JWTService, userID int64, username string) string {
@@ -117,7 +119,7 @@ func TestUpgradeRejectsUnknownRoom(t *testing.T) {
 }
 
 func TestUpgradeSendsWelcomeAndJoinsTheRoom(t *testing.T) {
-	base, jwtService, hub := newTestBackend(t)
+	base, jwtService, wsServer := newTestBackend(t)
 	token := mustToken(t, jwtService, 1, "alice")
 
 	conn := dial(t, base+"?token="+token+"&room=releases")
@@ -132,20 +134,20 @@ func TestUpgradeSendsWelcomeAndJoinsTheRoom(t *testing.T) {
 	if welcome.User != "alice" {
 		t.Fatalf("user = %q, want alice", welcome.User)
 	}
-	if got := hub.RoomCount("releases"); got != 1 {
+	if got := wsServer.RoomCount("releases"); got != 1 {
 		t.Fatalf("releases members = %d, want 1", got)
 	}
 }
 
 func TestDefaultRoomIsGeneral(t *testing.T) {
-	base, jwtService, hub := newTestBackend(t)
+	base, jwtService, wsServer := newTestBackend(t)
 	token := mustToken(t, jwtService, 1, "alice")
 
 	conn := dial(t, base+"?token="+token)
-	if welcome := readEvent(t, conn); welcome.Room != DefaultRoom {
-		t.Fatalf("room = %q, want %q", welcome.Room, DefaultRoom)
+	if welcome := readEvent(t, conn); welcome.Room != ws.DefaultRoom {
+		t.Fatalf("room = %q, want %q", welcome.Room, ws.DefaultRoom)
 	}
-	if got := hub.RoomCount(DefaultRoom); got != 1 {
+	if got := wsServer.RoomCount(ws.DefaultRoom); got != 1 {
 		t.Fatalf("general members = %d, want 1", got)
 	}
 }
@@ -178,7 +180,7 @@ func TestChatIsRelayedToTheSameRoom(t *testing.T) {
 }
 
 func TestBadMessagesReturnErrorsAndKeepTheConnection(t *testing.T) {
-	base, jwtService, hub := newTestBackend(t)
+	base, jwtService, wsServer := newTestBackend(t)
 	conn := dial(t, base+"?token="+mustToken(t, jwtService, 1, "alice")+"&room=general")
 	readEvent(t, conn)
 
@@ -203,7 +205,7 @@ func TestBadMessagesReturnErrorsAndKeepTheConnection(t *testing.T) {
 	}
 
 	// The connection must still work and must still be in its own room.
-	if got := hub.RoomCount("releases"); got != 0 {
+	if got := wsServer.RoomCount("releases"); got != 0 {
 		t.Fatalf("releases members = %d, want 0", got)
 	}
 	if err := conn.WriteJSON(map[string]string{"type": "chat", "text": "still here"}); err != nil {
@@ -215,7 +217,7 @@ func TestBadMessagesReturnErrorsAndKeepTheConnection(t *testing.T) {
 }
 
 func TestDisconnectRemovesTheClient(t *testing.T) {
-	base, jwtService, hub := newTestBackend(t)
+	base, jwtService, wsServer := newTestBackend(t)
 	conn := dial(t, base+"?token="+mustToken(t, jwtService, 1, "alice")+"&room=general")
 	readEvent(t, conn)
 
@@ -225,10 +227,10 @@ func TestDisconnectRemovesTheClient(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if hub.RoomCount("general") == 0 {
+		if wsServer.RoomCount("general") == 0 {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("general members = %d, want 0 after the disconnect", hub.RoomCount("general"))
+	t.Fatalf("general members = %d, want 0 after the disconnect", wsServer.RoomCount("general"))
 }

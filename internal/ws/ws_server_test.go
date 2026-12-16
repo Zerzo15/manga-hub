@@ -5,12 +5,12 @@ import (
 	"time"
 )
 
-func newRunningHub(t *testing.T) *Hub {
+func newRunningServer(t *testing.T) *Server {
 	t.Helper()
-	hub := NewHub()
-	hub.Start()
-	t.Cleanup(hub.Stop)
-	return hub
+	srv := NewServer()
+	srv.Start()
+	t.Cleanup(srv.Stop)
+	return srv
 }
 
 func receive(t *testing.T, c *Client, want string) {
@@ -35,29 +35,29 @@ func expectNothing(t *testing.T, c *Client) {
 }
 
 func TestJoinPlacesClientsInRooms(t *testing.T) {
-	hub := newRunningHub(t)
+	srv := newRunningServer(t)
 
 	a := NewClient(1, "alice")
 	b := NewClient(2, "bob")
 	c := NewClient(3, "carol")
 
-	if err := hub.Join(a, "general"); err != nil {
+	if err := srv.Join(a, "general"); err != nil {
 		t.Fatalf("join alice: %v", err)
 	}
-	if err := hub.Join(b, "general"); err != nil {
+	if err := srv.Join(b, "general"); err != nil {
 		t.Fatalf("join bob: %v", err)
 	}
-	if err := hub.Join(c, "releases"); err != nil {
+	if err := srv.Join(c, "releases"); err != nil {
 		t.Fatalf("join carol: %v", err)
 	}
 
-	if got := hub.RoomCount("general"); got != 2 {
+	if got := srv.RoomCount("general"); got != 2 {
 		t.Fatalf("general members = %d, want 2", got)
 	}
-	if got := hub.RoomCount("releases"); got != 1 {
+	if got := srv.RoomCount("releases"); got != 1 {
 		t.Fatalf("releases members = %d, want 1", got)
 	}
-	if got := hub.ClientCount(); got != 3 {
+	if got := srv.ClientCount(); got != 3 {
 		t.Fatalf("clients = %d, want 3", got)
 	}
 	if a.Room != "general" || c.Room != "releases" {
@@ -66,7 +66,7 @@ func TestJoinPlacesClientsInRooms(t *testing.T) {
 }
 
 func TestBroadcastStaysInsideOneRoom(t *testing.T) {
-	hub := newRunningHub(t)
+	srv := newRunningServer(t)
 
 	a := NewClient(1, "alice")
 	b := NewClient(2, "bob")
@@ -76,12 +76,12 @@ func TestBroadcastStaysInsideOneRoom(t *testing.T) {
 		client *Client
 		room   string
 	}{{a, "general"}, {b, "general"}, {c, "releases"}} {
-		if err := hub.Join(c.client, c.room); err != nil {
+		if err := srv.Join(c.client, c.room); err != nil {
 			t.Fatalf("join: %v", err)
 		}
 	}
 
-	hub.Broadcast("general", []byte(`{"type":"chat","text":"hello"}`))
+	srv.Broadcast("general", []byte(`{"type":"chat","text":"hello"}`))
 
 	receive(t, a, `{"type":"chat","text":"hello"}`)
 	receive(t, b, `{"type":"chat","text":"hello"}`)
@@ -89,54 +89,54 @@ func TestBroadcastStaysInsideOneRoom(t *testing.T) {
 }
 
 func TestJoinMovesClientToTheNewRoomOnly(t *testing.T) {
-	hub := newRunningHub(t)
+	srv := newRunningServer(t)
 	a := NewClient(1, "alice")
 
-	if err := hub.Join(a, "general"); err != nil {
+	if err := srv.Join(a, "general"); err != nil {
 		t.Fatalf("join general: %v", err)
 	}
-	if err := hub.Join(a, "releases"); err != nil {
+	if err := srv.Join(a, "releases"); err != nil {
 		t.Fatalf("join releases: %v", err)
 	}
 
-	if got := hub.RoomCount("general"); got != 0 {
+	if got := srv.RoomCount("general"); got != 0 {
 		t.Fatalf("general members = %d, want 0 after the move", got)
 	}
-	if got := hub.RoomCount("releases"); got != 1 {
+	if got := srv.RoomCount("releases"); got != 1 {
 		t.Fatalf("releases members = %d, want 1", got)
 	}
 
-	hub.Broadcast("general", []byte(`{"text":"old room"}`))
+	srv.Broadcast("general", []byte(`{"text":"old room"}`))
 	expectNothing(t, a)
 
-	hub.Broadcast("releases", []byte(`{"text":"new room"}`))
+	srv.Broadcast("releases", []byte(`{"text":"new room"}`))
 	receive(t, a, `{"text":"new room"}`)
 }
 
 func TestJoinRejectsUnknownRoom(t *testing.T) {
-	hub := newRunningHub(t)
-	if err := hub.Join(NewClient(1, "alice"), "secret"); err != ErrUnknownRoom {
+	srv := newRunningServer(t)
+	if err := srv.Join(NewClient(1, "alice"), "secret"); err != ErrUnknownRoom {
 		t.Fatalf("join unknown room: got %v, want ErrUnknownRoom", err)
 	}
-	if got := hub.ClientCount(); got != 0 {
+	if got := srv.ClientCount(); got != 0 {
 		t.Fatalf("clients = %d, want 0", got)
 	}
 }
 
 func TestLeaveRemovesClientAndEmptiesTheRoom(t *testing.T) {
-	hub := newRunningHub(t)
+	srv := newRunningServer(t)
 	a := NewClient(1, "alice")
 
-	if err := hub.Join(a, "general"); err != nil {
+	if err := srv.Join(a, "general"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	hub.Leave(a)
-	hub.Leave(a) // second call must not panic
+	srv.Leave(a)
+	srv.Leave(a) // second call must not panic
 
-	if got := hub.RoomCount("general"); got != 0 {
+	if got := srv.RoomCount("general"); got != 0 {
 		t.Fatalf("general members = %d, want 0", got)
 	}
-	if got := hub.ClientCount(); got != 0 {
+	if got := srv.ClientCount(); got != 0 {
 		t.Fatalf("clients = %d, want 0", got)
 	}
 
@@ -148,14 +148,14 @@ func TestLeaveRemovesClientAndEmptiesTheRoom(t *testing.T) {
 }
 
 func TestBroadcastDropsSlowClientAndKeepsTheOthers(t *testing.T) {
-	hub := newRunningHub(t)
+	srv := newRunningServer(t)
 
 	slow := NewClient(1, "slow")
 	fast := NewClient(2, "fast")
-	if err := hub.Join(slow, "general"); err != nil {
+	if err := srv.Join(slow, "general"); err != nil {
 		t.Fatalf("join slow: %v", err)
 	}
-	if err := hub.Join(fast, "general"); err != nil {
+	if err := srv.Join(fast, "general"); err != nil {
 		t.Fatalf("join fast: %v", err)
 	}
 
@@ -166,9 +166,9 @@ func TestBroadcastDropsSlowClientAndKeepsTheOthers(t *testing.T) {
 		}
 	}
 
-	hub.Broadcast("general", []byte("last"))
+	srv.Broadcast("general", []byte("last"))
 
-	if got := hub.RoomCount("general"); got != 1 {
+	if got := srv.RoomCount("general"); got != 1 {
 		t.Fatalf("general members = %d, want 1 after the drop", got)
 	}
 	select {
@@ -180,22 +180,22 @@ func TestBroadcastDropsSlowClientAndKeepsTheOthers(t *testing.T) {
 }
 
 func TestStopDropsEveryClient(t *testing.T) {
-	hub := NewHub()
-	hub.Start()
+	srv := NewServer()
+	srv.Start()
 
 	a := NewClient(1, "alice")
-	if err := hub.Join(a, "general"); err != nil {
+	if err := srv.Join(a, "general"); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 
-	hub.Stop()
+	srv.Stop()
 
 	select {
 	case <-a.Done():
 	default:
 		t.Fatal("stop must drop the clients")
 	}
-	if err := hub.Join(NewClient(2, "bob"), "general"); err != ErrHubClosed {
-		t.Fatalf("join after stop: got %v, want ErrHubClosed", err)
+	if err := srv.Join(NewClient(2, "bob"), "general"); err != ErrServerClosed {
+		t.Fatalf("join after stop: got %v, want ErrServerClosed", err)
 	}
 }

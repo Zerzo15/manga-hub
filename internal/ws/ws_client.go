@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// writeWait is the time allowed for one write to the socket.
-	writeWait = 10 * time.Second
+	// WriteWait is the time allowed for one write to the socket.
+	WriteWait = 10 * time.Second
 	// pongWait is the read deadline. A ping is sent before it expires.
 	pongWait = 60 * time.Second
 	// pingPeriod is how often the server sends a ping.
@@ -29,8 +29,8 @@ type inbound struct {
 	Text string `json:"text"`
 }
 
-// outbound is the server to client event from the contract.
-type outbound struct {
+// Outbound is the server to client event from the contract.
+type Outbound struct {
 	Type    string `json:"type"`
 	Room    string `json:"room,omitempty"`
 	User    string `json:"user,omitempty"`
@@ -39,7 +39,7 @@ type outbound struct {
 	TS      string `json:"ts,omitempty"`
 }
 
-func mustJSON(v outbound) []byte {
+func mustJSON(v Outbound) []byte {
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return nil
@@ -48,19 +48,28 @@ func mustJSON(v outbound) []byte {
 }
 
 func errorPayload(message string) []byte {
-	return mustJSON(outbound{Type: "error", Message: message})
+	return mustJSON(Outbound{Type: "error", Message: message})
 }
 
-// connection joins one socket to one hub client.
+// Connection joins one socket to one ws.Server client.
 // Only the write pump writes to the socket, so messages never interleave.
-type connection struct {
-	hub    *Hub
+type Connection struct {
+	server *Server
 	client *Client
 	conn   *websocket.Conn
 }
 
-// send queues one event for the write pump.
-func (c *connection) send(event outbound) {
+// NewConnection binds a WebSocket connection to a Server and Client.
+func NewConnection(server *Server, client *Client, conn *websocket.Conn) *Connection {
+	return &Connection{
+		server: server,
+		client: client,
+		conn:   conn,
+	}
+}
+
+// Send queues one event for the write pump.
+func (c *Connection) Send(event Outbound) {
 	payload := mustJSON(event)
 	if payload == nil {
 		return
@@ -68,15 +77,15 @@ func (c *connection) send(event outbound) {
 	c.client.TrySend(payload)
 }
 
-// readPump reads client frames until the socket fails, then cleans up.
-func (c *connection) readPump() {
+// ReadPump reads client frames until the socket fails, then cleans up.
+func (c *Connection) ReadPump() {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("ws: read pump panic user=%d: %v", c.client.UserID, r)
 		}
 	}()
 	defer func() {
-		c.hub.Leave(c.client)
+		c.server.Leave(c.client)
 		c.client.Drop()
 		_ = c.conn.Close()
 	}()
@@ -98,33 +107,33 @@ func (c *connection) readPump() {
 
 		var msg inbound
 		if err := json.Unmarshal(raw, &msg); err != nil {
-			c.send(outbound{Type: "error", Message: "invalid JSON message"})
+			c.Send(Outbound{Type: "error", Message: "invalid JSON message"})
 			continue
 		}
 
 		if msg.Type != "chat" {
-			c.send(outbound{Type: "error", Message: "unsupported message type"})
+			c.Send(Outbound{Type: "error", Message: "unsupported message type"})
 			continue
 		}
 
 		text := strings.TrimSpace(msg.Text)
 		if text == "" {
-			c.send(outbound{Type: "error", Message: "text is required"})
+			c.Send(Outbound{Type: "error", Message: "text is required"})
 			continue
 		}
 		if len(text) > maxChatLength {
-			c.send(outbound{Type: "error", Message: "text is too long"})
+			c.Send(Outbound{Type: "error", Message: "text is too long"})
 			continue
 		}
 
 		// Membership decides the room. A client cannot reach another room by
 		// putting a different room name in its own message.
 		if msg.Room != "" && msg.Room != c.client.Room {
-			c.send(outbound{Type: "error", Message: "you are not a member of room " + msg.Room})
+			c.Send(Outbound{Type: "error", Message: "you are not a member of room " + msg.Room})
 			continue
 		}
 
-		c.hub.Broadcast(c.client.Room, mustJSON(outbound{
+		c.server.Broadcast(c.client.Room, mustJSON(Outbound{
 			Type: "chat",
 			Room: c.client.Room,
 			User: c.client.Username,
@@ -134,9 +143,9 @@ func (c *connection) readPump() {
 	}
 }
 
-// writePump is the only writer to the socket. It stops when the client is
+// WritePump is the only writer to the socket. It stops when the client is
 // dropped, and closes the socket so the read pump also stops.
-func (c *connection) writePump() {
+func (c *Connection) WritePump() {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
@@ -146,7 +155,7 @@ func (c *connection) writePump() {
 	for {
 		select {
 		case payload := <-c.client.Send:
-			if err := c.conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+			if err := c.conn.SetWriteDeadline(time.Now().Add(WriteWait)); err != nil {
 				c.client.Drop()
 				return
 			}
@@ -156,13 +165,13 @@ func (c *connection) writePump() {
 			}
 
 		case <-c.client.Done():
-			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			_ = c.conn.SetWriteDeadline(time.Now().Add(WriteWait))
 			_ = c.conn.WriteMessage(websocket.CloseMessage,
 				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 			return
 
 		case <-ticker.C:
-			if err := c.conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+			if err := c.conn.SetWriteDeadline(time.Now().Add(WriteWait)); err != nil {
 				c.client.Drop()
 				return
 			}

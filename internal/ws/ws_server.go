@@ -1,6 +1,6 @@
 // Package ws implements the authenticated WebSocket discussion rooms.
 //
-// The Hub keeps room membership. One goroutine (Run) owns the maps, and every
+// The Server keeps room membership. One goroutine (Run) owns the maps, and every
 // change is a channel command with an ack, so callers always see the result
 // before they continue. No map is shared with the network code.
 package ws
@@ -24,8 +24,8 @@ const (
 var (
 	// ErrUnknownRoom is returned when the room is not in the allowed list.
 	ErrUnknownRoom = errors.New("unknown room")
-	// ErrHubClosed is returned when the hub has stopped.
-	ErrHubClosed = errors.New("hub is closed")
+	// ErrServerClosed is returned when the Server has stopped.
+	ErrServerClosed = errors.New("Server is closed")
 )
 
 // allowedRooms is the fixed room list from docs/contracts-ws-udp.md.
@@ -39,7 +39,7 @@ var allowedRooms = map[string]bool{
 func IsAllowedRoom(room string) bool { return allowedRooms[room] }
 
 // Client is one WebSocket session inside one room. It holds no network code,
-// so the hub stays testable without sockets.
+// so the Server stays testable without sockets.
 type Client struct {
 	UserID   int64
 	Username string
@@ -106,8 +106,8 @@ type countCmd struct {
 	reply chan int
 }
 
-// Hub owns the room membership. Start it with Start or Run before use.
-type Hub struct {
+// Server owns the room membership. Start it with Start or Run before use.
+type Server struct {
 	join  chan joinCmd
 	leave chan leaveCmd
 	cast  chan castCmd
@@ -117,9 +117,9 @@ type Hub struct {
 	once  sync.Once
 }
 
-// NewHub creates a hub that is not running yet.
-func NewHub() *Hub {
-	return &Hub{
+// NewServer creates a Server that is not running yet.
+func NewServer() *Server {
+	return &Server{
 		join:  make(chan joinCmd),
 		leave: make(chan leaveCmd),
 		cast:  make(chan castCmd),
@@ -129,20 +129,20 @@ func NewHub() *Hub {
 	}
 }
 
-// Start runs the hub in a new goroutine.
-func (h *Hub) Start() { go h.Run() }
+// Start runs the Server in a new goroutine.
+func (h *Server) Start() { go h.Run() }
 
-// Done is closed after the hub stopped and all clients were dropped.
-func (h *Hub) Done() <-chan struct{} { return h.done }
+// Done is closed after the Server stopped and all clients were dropped.
+func (h *Server) Done() <-chan struct{} { return h.done }
 
-// Stop asks the hub to drop every client and exit.
-func (h *Hub) Stop() {
+// Stop asks the Server to drop every client and exit.
+func (h *Server) Stop() {
 	h.once.Do(func() { close(h.quit) })
 	<-h.done
 }
 
 // Run is the only goroutine that touches the room maps. It returns after Stop.
-func (h *Hub) Run() {
+func (h *Server) Run() {
 	rooms := make(map[string]map[*Client]bool)
 	where := make(map[*Client]string)
 
@@ -232,9 +232,9 @@ func (h *Hub) Run() {
 	}
 }
 
-// Join places the client in a room and blocks until the hub did it.
+// Join places the client in a room and blocks until the Server did it.
 // When the client was in another room, it leaves that room first.
-func (h *Hub) Join(c *Client, room string) error {
+func (h *Server) Join(c *Client, room string) error {
 	if c == nil {
 		return ErrUnknownRoom
 	}
@@ -243,20 +243,20 @@ func (h *Hub) Join(c *Client, room string) error {
 	select {
 	case h.join <- joinCmd{client: c, room: room, ack: ack}:
 	case <-h.done:
-		return ErrHubClosed
+		return ErrServerClosed
 	}
 
 	select {
 	case err := <-ack:
 		return err
 	case <-h.done:
-		return ErrHubClosed
+		return ErrServerClosed
 	}
 }
 
 // Leave removes the client from its room. It is safe to call twice.
 // Leave waits, so a caller can rely on the count after it returns.
-func (h *Hub) Leave(c *Client) {
+func (h *Server) Leave(c *Client) {
 	if c == nil {
 		return
 	}
@@ -276,7 +276,7 @@ func (h *Hub) Leave(c *Client) {
 
 // Broadcast sends one payload to every member of the room. It never blocks on
 // a slow client: a full queue means that client is dropped.
-func (h *Hub) Broadcast(room string, payload []byte) {
+func (h *Server) Broadcast(room string, payload []byte) {
 	if payload == nil {
 		return
 	}
@@ -295,7 +295,7 @@ func (h *Hub) Broadcast(room string, payload []byte) {
 }
 
 // RoomCount returns the number of clients in one room.
-func (h *Hub) RoomCount(room string) int {
+func (h *Server) RoomCount(room string) int {
 	reply := make(chan int, 1)
 
 	select {
@@ -313,4 +313,4 @@ func (h *Hub) RoomCount(room string) int {
 }
 
 // ClientCount returns the number of clients in every room.
-func (h *Hub) ClientCount() int { return h.RoomCount("") }
+func (h *Server) ClientCount() int { return h.RoomCount("") }

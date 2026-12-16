@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mangahub/internal/auth"
+	"mangahub/internal/handler"
 	"mangahub/internal/ws"
 
 	"github.com/gin-gonic/gin"
@@ -51,16 +52,16 @@ func TestBuildWSURL(t *testing.T) {
 	}
 }
 
-func waitWSCount(t *testing.T, hub *ws.Hub, want int) {
+func waitWSCount(t *testing.T, srv *ws.Server, want int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if hub.ClientCount() == want {
+		if srv.ClientCount() == want {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected %d WS clients, got %d", want, hub.ClientCount())
+	t.Fatalf("expected %d WS clients, got %d", want, srv.ClientCount())
 }
 
 func nextWSEvent(t *testing.T, c *WSChatClient) wsChatInbound {
@@ -86,10 +87,11 @@ func TestWSChatClientRoomIsolationAndDisconnect(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	wsHub := ws.NewHub()
-	wsHub.Start()
-	defer wsHub.Stop()
-	wsHub.RegisterRoutes(r, jwtSvc)
+	wsServer := ws.NewServer()
+	wsServer.Start()
+	defer wsServer.Stop()
+	wsHandler := handler.NewWSHandler(wsServer, jwtSvc)
+	r.GET("/ws", wsHandler.HandleUpgrade)
 
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -156,5 +158,5 @@ func TestWSChatClientRoomIsolationAndDisconnect(t *testing.T) {
 	_ = alice.Close()
 	_ = bob.Close()
 	_ = charlie.Close()
-	waitWSCount(t, wsHub, 0)
+	waitWSCount(t, wsServer, 0)
 }

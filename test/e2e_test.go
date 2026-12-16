@@ -82,9 +82,9 @@ func TestFullSystemE2E(t *testing.T) {
 	}
 	defer udpSrv.Stop()
 
-	wsHub := ws.NewHub()
-	wsHub.Start()
-	defer wsHub.Stop()
+	wsServer := ws.NewServer()
+	wsServer.Start()
+	defer wsServer.Stop()
 
 	userRepo := repo.NewUserRepo(backendDB)
 	libRepo := repo.NewLibraryRepo(backendDB)
@@ -93,8 +93,10 @@ func TestFullSystemE2E(t *testing.T) {
 	catH := handler.NewCatalogHandler(catClient)
 	catH.SetUDPServer(udpSrv)
 
+	wsH := handler.NewWSHandler(wsServer, jwtSvc)
+
 	r := gin.New()
-	wsHub.RegisterRoutes(r, jwtSvc)
+	r.GET("/ws", wsH.HandleUpgrade)
 	r.GET("/api/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.POST("/api/auth/register", authH.Register)
 	r.POST("/api/auth/login", authH.Login)
@@ -376,11 +378,11 @@ func TestFullSystemE2E(t *testing.T) {
 	_ = wsAlice2.Close()
 	_ = wsBob.Close()
 	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && wsHub.ClientCount() > 0 {
+	for time.Now().Before(deadline) && wsServer.ClientCount() > 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if wsHub.ClientCount() != 0 {
-		t.Fatalf("expected 0 WS clients after disconnect, got %d", wsHub.ClientCount())
+	if wsServer.ClientCount() != 0 {
+		t.Fatalf("expected 0 WS clients after disconnect, got %d", wsServer.ClientCount())
 	}
 
 	// F06: Stop gRPC Catalog and verify bounded, controlled 503 responses.

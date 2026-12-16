@@ -131,9 +131,11 @@ func main() {
 
 	r := gin.Default()
 
-	wsHub := ws.NewHub()
-	wsHub.Start()
-	wsHub.RegisterRoutes(r, jwtService)
+	wsServer := ws.NewServer()
+	wsServer.Start()
+	defer wsServer.Stop()
+	wsHandler := handler.NewWSHandler(wsServer, jwtService)
+	r.GET("/ws", wsHandler.HandleUpgrade)
 
 	r.GET("/api/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
