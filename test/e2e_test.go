@@ -93,7 +93,7 @@ func TestFullSystemE2E(t *testing.T) {
 	catH := handler.NewCatalogHandler(catClient)
 	catH.SetUDPServer(udpSrv)
 
-	wsH := handler.NewWSHandler(wsServer, jwtSvc)
+	wsH := handler.NewWSHandler(wsServer, jwtSvc, false)
 
 	r := gin.New()
 	r.GET("/ws", wsH.HandleUpgrade)

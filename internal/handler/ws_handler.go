@@ -12,26 +12,31 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// upgrader turns a Gin request into a WebSocket connection.
-// The token in the query string is the authentication, so the origin check
-// only serves local demo clients (TUI and a browser page on localhost).
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin:     func(r *http.Request) bool { return true },
-}
-
 // WSHandler handles WebSocket upgrade requests and binds sessions to ws.Server.
 type WSHandler struct {
 	server     *ws.Server
 	jwtService *auth.JWTService
+	upgrader   websocket.Upgrader
 }
 
 // NewWSHandler creates a WSHandler backed by the given ws.Server and JWTService.
-func NewWSHandler(server *ws.Server, jwtService *auth.JWTService) *WSHandler {
+// When allowAnyOrigin is true, WebSocket upgrades accept requests from any Origin.
+// Otherwise, gorilla/websocket's default same-origin check is used.
+func NewWSHandler(server *ws.Server, jwtService *auth.JWTService, allowAnyOrigin bool) *WSHandler {
+	upgrader := websocket.Upgrader{
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+	}
+	if allowAnyOrigin {
+		upgrader.CheckOrigin = func(r *http.Request) bool {
+			return true
+		}
+	}
+
 	return &WSHandler{
 		server:     server,
 		jwtService: jwtService,
+		upgrader:   upgrader,
 	}
 }
 
@@ -59,7 +64,7 @@ func (h *WSHandler) HandleUpgrade(c *gin.Context) {
 		return
 	}
 
-	socket, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	socket, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		// The upgrader already wrote the HTTP error.
 		return

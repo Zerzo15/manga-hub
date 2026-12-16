@@ -11,6 +11,7 @@ import (
 	"mangahub/internal/udp"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"mangahub/internal/ws"
 
@@ -134,7 +135,8 @@ func main() {
 	wsServer := ws.NewServer()
 	wsServer.Start()
 	defer wsServer.Stop()
-	wsHandler := handler.NewWSHandler(wsServer, jwtService)
+	allowAnyOrigin := strings.EqualFold(os.Getenv("MANGAHUB_ALLOW_ANY_ORIGIN"), "true")
+	wsHandler := handler.NewWSHandler(wsServer, jwtService, allowAnyOrigin)
 	r.GET("/ws", wsHandler.HandleUpgrade)
 
 	r.GET("/api/health", func(c *gin.Context) {
