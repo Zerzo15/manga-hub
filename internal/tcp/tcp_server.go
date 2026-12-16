@@ -3,12 +3,26 @@ package tcp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
 
 	"mangahub/internal/auth"
+)
+
+const (
+	authDeadline = 30 * time.Second
+	maxAuthLine  = 4 * 1024
+)
+
+var (
+	ErrServerAlreadyStarted = errors.New("TCP server already started")
+	ErrServerClosed         = errors.New("TCP server is closed")
+	ErrAuthLineTooLong      = errors.New("TCP authentication line is too long")
+	ErrAuthMissingNewLine   = errors.New("TCP authentication message must end with newline")
 )
 
 type Client struct {
@@ -18,12 +32,18 @@ type Client struct {
 }
 
 type Server struct {
-	listenAddr string
-	ln         net.Listener
-	quitch     chan struct{}
-	mu         sync.RWMutex
-	clients    map[int64]map[*Client]bool //allow one user to have multiple connection
-	jwtService *auth.JWTService
+	listenAddr   string
+	ln           net.Listener
+	quitch       chan struct{}
+	wg           sync.WaitGroup
+	mu           sync.RWMutex
+	clients      map[int64]map[*Client]bool //allow one user to have multiple connection
+	pendingConns map[net.Conn]struct{}
+	jwtService   *auth.JWTService
+
+	started     bool
+	lifeCycleMu sync.Mutex
+	stopOnce    sync.Once
 }
 
 type AuthMessage struct {
@@ -43,36 +63,98 @@ type ProgressEvent struct {
 // take the port number as the parameter (ex ":9090")
 func NewServer(listenAddr string, jwtService *auth.JWTService) *Server {
 	return &Server{
-		listenAddr: listenAddr,
-		quitch:     make(chan struct{}),
-		clients:    map[int64]map[*Client]bool{},
-		jwtService: jwtService,
+		listenAddr:   listenAddr,
+		quitch:       make(chan struct{}),
+		clients:      map[int64]map[*Client]bool{},
+		pendingConns: map[net.Conn]struct{}{},
+		jwtService:   jwtService,
+	}
+}
+
+func (s *Server) isStopped() bool {
+	select {
+	case <-s.quitch:
+		return true
+	default:
+		return false
 	}
 }
 
 func (s *Server) Stop() error {
-	select {
-	case <-s.quitch:
-		return nil
-	default:
+	s.stopOnce.Do(func() {
+		s.started = false
 		close(s.quitch)
-	}
 
-	if s.ln != nil {
-		return s.ln.Close()
-	}
+		s.mu.RLock()
+		ln := s.ln
+		s.mu.RUnlock()
+
+		if ln != nil {
+			_ = ln.Close()
+		}
+
+		s.closeAllClient()
+	})
+
+	s.wg.Wait()
 	return nil
 }
 
+func (s *Server) closeAllClient() {
+	s.mu.Lock()
+	conns := make([]net.Conn, 0, len(s.pendingConns))
+	for conn := range s.pendingConns {
+		conns = append(conns, conn)
+		delete(s.pendingConns, conn)
+	}
+	for userID, clients := range s.clients {
+		for client := range clients {
+			conns = append(conns, client.conn)
+			delete(clients, client)
+		}
+
+		delete(s.clients, userID)
+	}
+	s.mu.Unlock()
+
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+}
+
 func (s *Server) Start() error {
+	s.lifeCycleMu.Lock()
+
+	if s.isStopped() {
+		s.lifeCycleMu.Unlock()
+		return ErrServerClosed
+	}
+
+	if s.started {
+		s.lifeCycleMu.Unlock()
+		return ErrServerAlreadyStarted
+	}
+
 	ln, err := net.Listen("tcp", s.listenAddr)
 	if err != nil {
+		s.lifeCycleMu.Unlock()
 		return err
 	}
-	defer ln.Close()
 
+	s.mu.Lock()
+	if s.isStopped() {
+		s.mu.Unlock()
+		ln.Close()
+		return ErrServerClosed
+	}
 	s.ln = ln
+	s.started = true
+	s.mu.Unlock()
+
+	s.lifeCycleMu.Unlock()
+
 	fmt.Println("TCP server listening on:", s.listenAddr)
+	s.wg.Add(1)
 	go s.acceptLoop()
 
 	//wait for the quitch channel
@@ -83,33 +165,65 @@ func (s *Server) Start() error {
 
 // handling connection
 func (s *Server) acceptLoop() {
+	defer s.wg.Done()
+
 	for {
-		conn, err := s.ln.Accept()
+		s.mu.RLock()
+		ln := s.ln
+		s.mu.RUnlock()
+
+		if ln == nil {
+			return
+		}
+
+		conn, err := ln.Accept()
 		if err != nil {
-			select { //handle shutdown
-			case <-s.quitch:
+			if s.isStopped() {
 				return
-			default:
-				fmt.Println("accept error:", err)
-				continue
 			}
+			fmt.Println("accept error:", err)
+			continue
 		}
 
 		fmt.Println("new connection to the server:", conn.RemoteAddr())
 
+		s.wg.Add(1)
 		go s.readLoop(conn)
 	}
 }
 
-func (s *Server) addClient(userID int64, client *Client) {
+func (s *Server) trackPendingConn(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.isStopped() {
+		return false
+	}
+	s.pendingConns[conn] = struct{}{}
+	return true
+}
+
+func (s *Server) untrackPendingConn(conn net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pendingConns, conn)
+}
+
+func (s *Server) addClient(userID int64, client *Client) bool {
 	s.mu.Lock() //prevent goroutine to modify shared data at the same time
 	//useful when multiple user is trying to access
 	defer s.mu.Unlock()
+
+	delete(s.pendingConns, client.conn)
+	if s.isStopped() {
+		return false
+	}
 
 	if s.clients[userID] == nil {
 		s.clients[userID] = make(map[*Client]bool)
 	}
 	s.clients[userID][client] = true
+	return true
 }
 
 func (s *Server) removeClient(userID int64, client *Client) {
@@ -124,26 +238,62 @@ func (s *Server) removeClient(userID int64, client *Client) {
 	}
 }
 
+func (s *Server) readBoundedLine(r *bufio.Reader, max int) ([]byte, error) {
+	var line []byte
+
+	for {
+		part, err := r.ReadSlice('\n')
+		line = append(line, part...)
+
+		if len(line) > max {
+			return nil, ErrAuthLineTooLong
+		}
+
+		if err == nil {
+			return line, nil
+		}
+
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+
+		if errors.Is(err, io.EOF) {
+			return nil, ErrAuthMissingNewLine
+		}
+
+		return nil, err
+	}
+}
+
 func (s *Server) readLoop(conn net.Conn) {
+	defer s.wg.Done()
+
 	client := &Client{
 		conn: conn,
 	}
 
 	defer conn.Close()
 
-	scanner := bufio.NewScanner(conn)
+	if !s.trackPendingConn(conn) {
+		return
+	}
+	defer s.untrackPendingConn(conn)
+
+	reader := bufio.NewReaderSize(conn, maxAuthLine)
 
 	// Give the client 30 seconds to send the authentication message.
-	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(authDeadline)); err != nil {
 		return
 	}
 
-	if !scanner.Scan() {
+	line, err := s.readBoundedLine(reader, maxAuthLine)
+	if err != nil {
+		_ = client.WriteMessage([]byte(`{"type":"error","message":"invalid authentication framing"}` + "\n"))
 		return
 	}
 
 	var auth AuthMessage
-	if err := json.Unmarshal(scanner.Bytes(), &auth); err != nil || auth.Type != "auth" {
+	if err := json.Unmarshal(line, &auth); err != nil || auth.Type != "auth" {
 		_ = client.WriteMessage([]byte(`{"type":"error","message":"required auth"}` + "\n"))
 		return
 	}
@@ -162,18 +312,20 @@ func (s *Server) readLoop(conn net.Conn) {
 
 	client.sessionID = auth.SessionID
 
-	s.addClient(userID, client)
+	if !s.addClient(userID, client) {
+		return
+	}
 	defer s.removeClient(userID, client)
 
 	if err := client.WriteMessage([]byte(`{"type":"auth_ok"}` + "\n")); err != nil {
 		return
 	}
 
-	for scanner.Scan() {
-		// keep connection open until client disconnects
-	}
-	if err := scanner.Err(); err != nil {
-		fmt.Println("scanner error:", err)
+	for {
+		_, err := reader.ReadBytes('\n')
+		if err != nil {
+			return
+		}
 	}
 }
 
