@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"mangahub/internal/auth"
 	"mangahub/internal/catalog"
@@ -9,8 +11,13 @@ import (
 	"mangahub/internal/repo"
 	"mangahub/internal/tcp"
 	"mangahub/internal/udp"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"mangahub/internal/ws"
 
@@ -20,6 +27,14 @@ import (
 )
 
 func main() {
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
 	// Load variables from the project .env file when it exists.
 	// Existing environment variables take precedence over .env values.
 	if err := godotenv.Load(); err != nil {
@@ -44,7 +59,7 @@ func main() {
 
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		fmt.Println("Error open database: ", err)
+		fmt.Println("Error open backend.db: ", err)
 		return
 	}
 
@@ -68,13 +83,6 @@ func main() {
 		tcpAddr = ":9090"
 	}
 	tcpServer := tcp.NewServer(tcpAddr, jwtService)
-
-	//allow tcp server and gin to working asynchronously
-	go func() {
-		if err := tcpServer.Start(); err != nil {
-			fmt.Println("TCP server error:", err)
-		}
-	}()
 
 	userRepo := repo.NewUserRepo(db)
 	libRepo := repo.NewLibraryRepo(db)
@@ -168,8 +176,69 @@ func main() {
 	if httpAddr == "" {
 		httpAddr = ":8080"
 	}
-	fmt.Println("Starting Gin on", httpAddr)
-	if err := r.Run(httpAddr); err != nil {
-		fmt.Println("Failed to start gin server:", err)
+
+	httpServer := &http.Server{
+		Addr:    httpAddr,
+		Handler: r,
 	}
+
+	serverError := make(chan error, 2)
+	go func() {
+		fmt.Println("Started TCP on", tcpAddr)
+
+		if err := tcpServer.Start(); err != nil && !errors.Is(err, net.ErrClosed) {
+			serverError <- fmt.Errorf("TCP server error: %v", err)
+		}
+	}()
+
+	go func() {
+		fmt.Println("Started GIN on", httpAddr)
+
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverError <- fmt.Errorf("GIN server error: %v", err)
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		fmt.Println("Shut down signal received")
+	case err := <-serverError:
+		fmt.Println("Server error", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	fmt.Println("Shutdown HTTP server")
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		fmt.Println("HTTP shutdown error:", err)
+	}
+
+	fmt.Println("Shutdown TCP server")
+	if err := tcpServer.Stop(); err != nil {
+		fmt.Println("TCP shutdown error:", err)
+	}
+
+	fmt.Println("Stopping WebSocket hub...")
+	wsHub.Stop()
+
+	fmt.Println("Stopping UDP server...")
+	if err := udpServer.Stop(); err != nil {
+		fmt.Println("UDP shutdown error:", err)
+	}
+
+	fmt.Println("Closing catalog gRPC client...")
+	if err := catalogClient.Close(); err != nil {
+		fmt.Println("Catalog client close error:", err)
+	}
+
+	fmt.Println("Closing backend database...")
+	if err := db.Close(); err != nil {
+		fmt.Println("Database close error:", err)
+	}
+
+	fmt.Println("MangaHub shutdown complete")
 }

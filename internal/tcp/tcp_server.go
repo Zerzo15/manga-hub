@@ -58,10 +58,30 @@ func (s *Server) Stop() error {
 		close(s.quitch)
 	}
 
-	if s.ln != nil {
-		return s.ln.Close()
+	s.mu.RLock()
+	ln := s.ln
+	s.mu.RUnlock()
+
+	if ln != nil {
+		_ = ln.Close()
 	}
+
+	s.closeAllClient()
 	return nil
+}
+
+func (s *Server) closeAllClient() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for userID, clients := range s.clients {
+		for client := range clients {
+			_ = client.conn.Close()
+			delete(clients, client)
+		}
+
+		delete(s.clients, userID)
+	}
 }
 
 func (s *Server) Start() error {
@@ -71,7 +91,10 @@ func (s *Server) Start() error {
 	}
 	defer ln.Close()
 
+	s.mu.Lock()
 	s.ln = ln
+	s.mu.Unlock()
+
 	fmt.Println("TCP server listening on:", s.listenAddr)
 	go s.acceptLoop()
 
@@ -84,7 +107,15 @@ func (s *Server) Start() error {
 // handling connection
 func (s *Server) acceptLoop() {
 	for {
-		conn, err := s.ln.Accept()
+		s.mu.RLock()
+		ln := s.ln
+		s.mu.RUnlock()
+
+		if ln == nil {
+			return
+		}
+
+		conn, err := ln.Accept()
 		if err != nil {
 			select { //handle shutdown
 			case <-s.quitch:
