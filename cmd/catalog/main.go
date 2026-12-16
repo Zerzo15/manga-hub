@@ -6,23 +6,35 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"mangahub/internal/catalog"
 	"mangahub/internal/repo"
 	pb "mangahub/proto"
 
+	"github.com/joho/godotenv"
 	"google.golang.org/grpc"
 	_ "modernc.org/sqlite"
 )
 
 func main() {
-	if err := os.MkdirAll("./internal/database", 0755); err != nil {
+
+	if err := godotenv.Load(); err != nil {
+		fmt.Println("No .env file loaded, using existing environment variables")
+	}
+
+	dbPath := os.Getenv("CATALOG_DB_PATH")
+	if dbPath == "" {
+		dbPath = "./internal/database/catalog.db"
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
 		fmt.Println("Error creating database directory:", err)
 		return
 	}
 
-	db, err := sql.Open("sqlite", "./internal/database/catalog.db")
+	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		fmt.Println("Error opening catalog.db:", err)
 		return

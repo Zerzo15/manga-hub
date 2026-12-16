@@ -19,54 +19,54 @@ import (
 var libraryStatusOptions = []string{"reading", "plan-to-read", "completed", "dropped"}
 
 type TUI struct {
-	app            *tview.Application
-	client         *APIClient
-	tcpAddr        string
-	udpAddr        string
-	wsURL          string
-	stopped       atomic.Bool
-	tcpMu         sync.Mutex
-	tcpConn       net.Conn
-	udpListener    *UDPListener
-	udpMu          sync.Mutex
-	udpSubscribed  bool
-	udpSubscribing bool
-	udpGen         uint64
-	tcpGen         uint64
-	chatClient     *WSChatClient
-	chatInput      *tview.InputField
-	chatMu         sync.Mutex
-	chatView            *tview.TextView
-	chatLines           []string
-	wsConnected         bool
+	app                *tview.Application
+	client             *APIClient
+	tcpAddr            string
+	udpAddr            string
+	wsURL              string
+	stopped            atomic.Bool
+	tcpMu              sync.Mutex
+	tcpConn            net.Conn
+	udpListener        *UDPListener
+	udpMu              sync.Mutex
+	udpSubscribed      bool
+	udpSubscribing     bool
+	udpGen             uint64
+	tcpGen             uint64
+	chatClient         *WSChatClient
+	chatInput          *tview.InputField
+	chatMu             sync.Mutex
+	chatView           *tview.TextView
+	chatLines          []string
+	wsConnected        bool
 	wsManualDisconnect bool
-	wsRoom              string
-	alertsView          *tview.TextView
-	alertsControls *tview.Form
-	alertLines          []string
-	rootPages           *tview.Pages
-	contentPages        *tview.Pages
+	wsRoom             string
+	alertsView         *tview.TextView
+	alertsControls     *tview.Form
+	alertLines         []string
+	rootPages          *tview.Pages
+	contentPages       *tview.Pages
 	authForm           *tview.Form
 	usernameField      *tview.InputField
 	passwordField      *tview.InputField
-	authStatusBar       *tview.TextView
-	mainStatusBar       *tview.TextView
-	navBar              *tview.Flex
+	authStatusBar      *tview.TextView
+	mainStatusBar      *tview.TextView
+	navBar             *tview.Flex
 	navButtons         []*tview.Button
-	libraryTable        *tview.Table
-	catalogTable        *tview.Table
-	catalogDetail       *tview.TextView
+	libraryTable       *tview.Table
+	catalogTable       *tview.Table
+	catalogDetail      *tview.TextView
 	searchInput        *tview.InputField
-	statusView          *tview.TextView
+	statusView         *tview.TextView
 	libraryItems       []models.LibraryItem
-	catalogItems        []models.Manga
-	selectedManga       *models.Manga
-	catalogQuery        string
+	catalogItems       []models.Manga
+	selectedManga      *models.Manga
+	catalogQuery       string
 	catalogSeq         atomic.Uint64
 	detailSeq          atomic.Uint64
 	username           string
-	activeTab           string
-	tcpConnected        bool
+	activeTab          string
+	tcpConnected       bool
 }
 
 func NewTUI(client *APIClient, tcpAddr, udpAddr, wsURL string) *TUI {
