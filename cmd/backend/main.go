@@ -63,7 +63,12 @@ func main() {
 		return
 	}
 
-	defer db.Close()
+	shuttingDown := false
+	defer func() {
+		if !shuttingDown {
+			_ = db.Close()
+		}
+	}()
 
 	if err := db.Ping(); err != nil {
 		fmt.Println("Error connecting to database:", err)
@@ -97,7 +102,11 @@ func main() {
 		fmt.Println("Catalog client error:", err)
 		return
 	}
-	defer catalogClient.Close()
+	defer func() {
+		if !shuttingDown {
+			_ = catalogClient.Close()
+		}
+	}()
 
 	catalogHandler := handler.NewCatalogHandler(catalogClient)
 
@@ -112,8 +121,10 @@ func main() {
 		return
 	}
 	defer func() {
-		if err := udpServer.Stop(); err != nil {
-			fmt.Println("UDP server stop error:", err)
+		if !shuttingDown {
+			if err := udpServer.Stop(); err != nil {
+				fmt.Println("UDP server stop error:", err)
+			}
 		}
 	}()
 	catalogHandler.SetUDPServer(udpServer)
@@ -186,7 +197,7 @@ func main() {
 	go func() {
 		fmt.Println("Started TCP on", tcpAddr)
 
-		if err := tcpServer.Start(); err != nil && !errors.Is(err, net.ErrClosed) {
+		if err := tcpServer.Start(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, tcp.ErrServerClosed) {
 			serverError <- fmt.Errorf("TCP server error: %v", err)
 		}
 	}()
@@ -201,10 +212,12 @@ func main() {
 
 	select {
 	case <-ctx.Done():
-		fmt.Println("Shut down signal received")
+		fmt.Println("Shut down signal received (press Ctrl+C again to force exit)")
+		stop()
 	case err := <-serverError:
 		fmt.Println("Server error", err)
 	}
+	shuttingDown = true
 
 	shutdownCtx, cancel := context.WithTimeout(
 		context.Background(),
