@@ -958,7 +958,7 @@ func (ui *TUI) startUDPNotify() {
 	gen := ui.udpGen
 	ui.udpMu.Unlock()
 
-	listener, err := NewUDPListener(ui.udpAddr)
+	listener, err := NewUDPListenerAuth(ui.udpAddr, ui.client.Token)
 	if err != nil {
 		ui.udpMu.Lock()
 		if ui.udpGen == gen {
@@ -1240,6 +1240,12 @@ func (ui *TUI) startTCPSync() {
 	}
 	for scanner.Scan() {
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			continue
+		}
+		if event.Type == "ping" {
+			// Application heartbeat: answer so the server knows this session is alive.
+			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_, _ = conn.Write([]byte(`{"type":"pong"}` + "\n"))
 			continue
 		}
 		if event.Type == "progress_updated" {

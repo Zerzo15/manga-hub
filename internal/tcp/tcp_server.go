@@ -16,6 +16,9 @@ import (
 const (
 	authDeadline = 30 * time.Second
 	maxAuthLine  = 4 * 1024
+
+	defaultPingInterval = 30 * time.Second
+	defaultIdleTimeout  = 90 * time.Second
 )
 
 var (
@@ -40,6 +43,9 @@ type Server struct {
 	clients      map[int64]map[*Client]bool //allow one user to have multiple connection
 	pendingConns map[net.Conn]struct{}
 	jwtService   *auth.JWTService
+
+	pingInterval time.Duration
+	idleTimeout  time.Duration
 
 	started     bool
 	lifeCycleMu sync.Mutex
@@ -68,7 +74,24 @@ func NewServer(listenAddr string, jwtService *auth.JWTService) *Server {
 		clients:      map[int64]map[*Client]bool{},
 		pendingConns: map[net.Conn]struct{}{},
 		jwtService:   jwtService,
+		pingInterval: defaultPingInterval,
+		idleTimeout:  defaultIdleTimeout,
 	}
+}
+
+// SetHeartbeat changes the application ping interval and the idle timeout.
+// The server pings every interval; a session that sends nothing (not even a pong)
+// for idle is closed. Call it before Start.
+func (s *Server) SetHeartbeat(ping, idle time.Duration) {
+	s.pingInterval = ping
+	s.idleTimeout = idle
+}
+
+// ClientCount returns the number of live authenticated sessions of a user.
+func (s *Server) ClientCount(userID int64) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.clients[userID])
 }
 
 func (s *Server) isStopped() bool {
@@ -305,6 +328,11 @@ func (s *Server) readLoop(conn net.Conn) {
 	}
 
 	//authentication is sucess
+	//TCP keepalive lets the OS detect half-open peers
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
 	//remove the previous timer so the connection stay open
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		return
@@ -321,10 +349,35 @@ func (s *Server) readLoop(conn net.Conn) {
 		return
 	}
 
+	pingDone := make(chan struct{})
+	defer close(pingDone)
+	go s.pingLoop(client, pingDone)
+
 	for {
+		// Any received line (e.g. a pong) proves the peer is alive and renews the deadline.
+		_ = conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
 		_, err := reader.ReadBytes('\n')
 		if err != nil {
 			return
+		}
+	}
+}
+
+// pingLoop sends an application-level ping so idle-but-dead peers are noticed.
+func (s *Server) pingLoop(client *Client, done <-chan struct{}) {
+	ticker := time.NewTicker(s.pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-s.quitch:
+			return
+		case <-ticker.C:
+			if err := client.WriteMessage([]byte(`{"type":"ping"}` + "\n")); err != nil {
+				_ = client.conn.Close()
+				return
+			}
 		}
 	}
 }

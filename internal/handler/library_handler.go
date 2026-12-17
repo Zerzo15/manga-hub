@@ -11,6 +11,8 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type CatalogReader interface {
@@ -72,6 +74,10 @@ func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 
 	_, err = h.libRepo.Create(userID, req.MangaID, req.Status)
 	if err != nil {
+		if repo.IsDuplicate(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "manga already in library"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "database error"})
 		return
 	}
@@ -112,12 +118,20 @@ func (h *LibraryHandler) populateMangaTitles(ctx context.Context, items []models
 		return
 	}
 
+	// One shared deadline for all title lookups, so a dead catalog costs at most one timeout.
+	ctx, cancel := context.WithTimeout(ctx, catalogRPCTimeout)
+	defer cancel()
+	catalogDown := false
 	titles := make(map[int64]string, len(items))
 	for i := range items {
 		title, seen := titles[items[i].MangaID]
-		if !seen {
+		if !seen && !catalogDown {
 			resp, err := h.catalogClient.GetManga(ctx, items[i].MangaID)
-			if err == nil && resp.GetManga() != nil {
+			if err != nil {
+				if c := status.Code(err); c == codes.Unavailable || c == codes.DeadlineExceeded {
+					catalogDown = true
+				}
+			} else if resp.GetManga() != nil {
 				title = resp.GetManga().GetTitle()
 			}
 			titles[items[i].MangaID] = title

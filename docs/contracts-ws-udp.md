@@ -57,10 +57,12 @@ To change room, close the connection and reconnect.
 ### Client → server
 
 ```json
-{"type":"subscribe"}
+{"type":"subscribe","token":"<jwt>"}
 {"type":"unsubscribe"}
 ```
 
+`subscribe` must carry the user's JWT. The backend ignores a subscribe with a missing, bad or
+expired token, and a failed re-subscribe also removes the address's older registration.
 Re-send `subscribe` every 30 seconds. UDP has no session and the registry is in memory.
 
 ### Server → client
@@ -93,7 +95,8 @@ if err := udpServer.Start(); err != nil { ... }
 defer udpServer.Stop()
 ```
 
-`POST /api/admin/manga/:id/release` is Quang's route. It calls gRPC, then
+`POST /api/admin/manga/:id/release` is Quang's route. It needs a JWT whose username is in
+`ADMIN_USERS` (otherwise 403). It calls gRPC, then
 `udpServer.BroadcastNewChapter(id, chapter)` only when gRPC returned no error.
 
 ## 4. Dependency

@@ -74,3 +74,43 @@ func TestUDPListenerReceivesResubscribesAndUnsubscribes(t *testing.T) {
 	}
 	waitUDPSubscribers(t, srv, 0)
 }
+
+// Covers the production wiring: the server requires a JWT and the TUI sends one.
+func TestUDPListenerAuthSubscribesOnlyWithValidToken(t *testing.T) {
+	srv := udp.NewServer("127.0.0.1:0")
+	srv.SetAuthenticator(func(token string) bool { return token == "valid-jwt" })
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start UDP server: %v", err)
+	}
+	defer srv.Stop()
+
+	// The legacy constructors send a tokenless subscribe; the real backend ignores it.
+	anon, err := NewUDPListenerWithInterval(srv.Addr(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer anon.Close()
+	time.Sleep(300 * time.Millisecond)
+	if n := srv.SubscriberCount(); n != 0 {
+		t.Fatalf("tokenless listener must not subscribe, got %d", n)
+	}
+
+	authed, err := NewUDPListenerAuth(srv.Addr(), "valid-jwt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer authed.Close()
+	waitUDPSubscribers(t, srv, 1)
+
+	if err := srv.BroadcastNewChapter("3", 9); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-authed.Events():
+		if ev.MangaID != "3" || ev.Chapter != 9 {
+			t.Fatalf("unexpected event %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("authenticated listener got no event")
+	}
+}

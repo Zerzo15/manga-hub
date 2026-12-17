@@ -77,6 +77,10 @@ func TestFullSystemE2E(t *testing.T) {
 	tcpSrv, jwtSvc, tcpAddr := startTestTCPServer(t)
 
 	udpSrv := udp.NewServer("127.0.0.1:0")
+	udpSrv.SetAuthenticator(func(token string) bool {
+		_, err := jwtSvc.ValidateToken(token)
+		return err == nil
+	})
 	if err := udpSrv.Start(); err != nil {
 		t.Fatalf("start udp: %v", err)
 	}
@@ -89,6 +93,11 @@ func TestFullSystemE2E(t *testing.T) {
 	userRepo := repo.NewUserRepo(backendDB)
 	libRepo := repo.NewLibraryRepo(backendDB)
 	authH := handler.NewAuthHandler(userRepo, jwtSvc)
+	admins := handler.ParseAdminUsers("admin")
+	authH.SetReservedUsernames(admins)
+	if _, err := handler.SeedAdmins(userRepo, admins, "adminpass123"); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
 	libH := handler.NewLibraryHandler(libRepo, tcpSrv, catClient)
 	catH := handler.NewCatalogHandler(catClient)
 	catH.SetUDPServer(udpSrv)
@@ -110,8 +119,10 @@ func TestFullSystemE2E(t *testing.T) {
 		api.DELETE("/library/:mangaId", libH.DeleteManga)
 		api.GET("/manga", catH.SearchManga)
 		api.GET("/manga/:id", catH.GetManga)
-		api.POST("/admin/manga/:id/release", catH.ReleaseChapter)
+		// /api/admin/... is mounted below with the production handler.AdminGroup.
 	}
+
+	handler.AdminGroup(r, jwtSvc, admins).POST("/manga/:id/release", catH.ReleaseChapter)
 
 	httpSrv := httptest.NewServer(r)
 	defer httpSrv.Close()
@@ -180,6 +191,14 @@ func TestFullSystemE2E(t *testing.T) {
 	resp = doReq(http.MethodPost, "/api/auth/register", "", "", models.AuthRequest{Username: "bob", Password: "secret123"})
 	resp.Body.Close()
 	bobToken := loginUser("bob", "secret123")
+
+	// Admin is seeded, and the name cannot be claimed through open registration.
+	resp = doReq(http.MethodPost, "/api/auth/register", "", "", models.AuthRequest{Username: "Admin", Password: "hacker123"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("registering reserved admin name expected 409, got %d", resp.StatusCode)
+	}
+	adminToken := loginUser("admin", "adminpass123")
 
 	// F02: Search & Details via gRPC + missing manga (404).
 	resp = doReq(http.MethodGet, "/api/manga?q=", aliceToken, "", nil)
@@ -290,8 +309,11 @@ func TestFullSystemE2E(t *testing.T) {
 	}
 	defer udpUnsub.Close()
 
-	_, _ = udpSub1.Write([]byte(`{"type":"subscribe"}`))
-	_, _ = udpSub2.Write([]byte(`{"type":"subscribe"}`))
+	_, _ = udpSub1.Write([]byte(`{"type":"subscribe","token":"` + aliceToken + `"}`))
+	_, _ = udpSub2.Write([]byte(`{"type":"subscribe","token":"` + bobToken + `"}`))
+	// A tokenless and a bad-token subscribe must both be ignored by the real auth wiring.
+	_, _ = udpUnsub.Write([]byte(`{"type":"subscribe"}`))
+	_, _ = udpUnsub.Write([]byte(`{"type":"subscribe","token":"not-a-jwt"}`))
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && udpSrv.SubscriberCount() < 2 {
 		time.Sleep(10 * time.Millisecond)
@@ -301,7 +323,16 @@ func TestFullSystemE2E(t *testing.T) {
 	}
 
 	newChap := int32(targetManga.TotalChapters + 1)
+
+	// A normal user must not be able to release a chapter on the real admin route.
 	resp = doReq(http.MethodPost, fmt.Sprintf("/api/admin/manga/%d/release", targetManga.ID), aliceToken, "", models.ReleaseChapterRequest{
+		TotalChapters: newChap,
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin release expected 403, got %d", resp.StatusCode)
+	}
+	resp = doReq(http.MethodPost, fmt.Sprintf("/api/admin/manga/%d/release", targetManga.ID), adminToken, "", models.ReleaseChapterRequest{
 		TotalChapters: newChap,
 	})
 	resp.Body.Close()
@@ -400,7 +431,7 @@ func TestFullSystemE2E(t *testing.T) {
 	}
 
 	start = time.Now()
-	resp = doReq(http.MethodPost, fmt.Sprintf("/api/admin/manga/%d/release", targetManga.ID), aliceToken, "", models.ReleaseChapterRequest{
+	resp = doReq(http.MethodPost, fmt.Sprintf("/api/admin/manga/%d/release", targetManga.ID), adminToken, "", models.ReleaseChapterRequest{
 		TotalChapters: newChap + 1,
 	})
 	resp.Body.Close()
@@ -410,4 +441,23 @@ func TestFullSystemE2E(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("release with stopped catalog expected 503, got %d", resp.StatusCode)
 	}
+
+	// Library endpoints that call the catalog must also stay bounded and controlled.
+	mustBeBounded := func(name string, want int, method, path string, body any) {
+		start := time.Now()
+		r := doReq(method, path, aliceToken, "", body)
+		r.Body.Close()
+		if time.Since(start) > 4*time.Second {
+			t.Fatalf("%s with stopped catalog took too long: %v", name, time.Since(start))
+		}
+		if r.StatusCode != want {
+			t.Fatalf("%s with stopped catalog expected %d, got %d", name, want, r.StatusCode)
+		}
+	}
+	mustBeBounded("add to library", http.StatusServiceUnavailable, http.MethodPost, "/api/library",
+		models.AddLibraryRequest{MangaID: catalogList[1].ID, Status: "reading"})
+	mustBeBounded("update progress", http.StatusServiceUnavailable, http.MethodPut,
+		fmt.Sprintf("/api/library/%d/progress", targetManga.ID), models.UpdateProgressRequest{CurrentChapter: &validChap})
+	// Reading the library only needs SQLite; titles degrade to empty instead of failing.
+	mustBeBounded("get library", http.StatusOK, http.MethodGet, "/api/library", nil)
 }
