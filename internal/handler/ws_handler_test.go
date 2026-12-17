@@ -36,7 +36,7 @@ func newTestBackend(t *testing.T) (string, *auth.JWTService, *ws.Server) {
 	router := gin.New()
 	wsServer := ws.NewServer()
 	wsServer.Start()
-	wsHandler := NewWSHandler(wsServer, jwtService)
+	wsHandler := NewWSHandler(wsServer, jwtService, false)
 	router.GET("/ws", wsHandler.HandleUpgrade)
 
 	httpServer := httptest.NewServer(router)

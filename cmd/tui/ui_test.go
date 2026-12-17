@@ -18,6 +18,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/rivo/tview"
 	"google.golang.org/grpc"
 	_ "modernc.org/sqlite"
 )
@@ -515,4 +516,116 @@ func TestTUIChatManualDisconnectPersistsAcrossTabSwitch(t *testing.T) {
 	if dials := wsDials.Load(); dials != 1 {
 		t.Fatalf("expected manual disconnect to prevent auto-reconnect, got %d dials", dials)
 	}
+}
+
+func TestTUILibrarySearchFiltersByTitleAndIDWithoutSwitchingTabs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/library" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"manga_id":        1,
+					"manga_title":     "One Piece",
+					"status":          "reading",
+					"current_chapter": 42,
+					"version":         3,
+				},
+				{
+					"manga_id":        12,
+					"manga_title":     "Naruto",
+					"status":          "completed",
+					"current_chapter": 700,
+					"version":         5,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{})
+	}))
+	defer srv.Close()
+
+	ui, screen, done := startSimulatedTUI(t, srv.URL)
+	defer func() {
+		ui.quit()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+
+	// Load Library via '1' and wait for both rows.
+	screen.InjectKey(tcell.KeyRune, '1', tcell.ModNone)
+	waitUntil(t, 2*time.Second, "library loaded with 2 items", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetRowCount() == 3
+		})
+		return ok
+	})
+
+	// Press '/' to jump to Library search input and filter by title.
+	screen.InjectKey(tcell.KeyRune, '/', tcell.ModNone)
+	waitUntil(t, 2*time.Second, "librarySearchInput focused", func() bool {
+		var focused bool
+		ui.app.QueueUpdate(func() {
+			focused = ui.librarySearchInput.HasFocus()
+		})
+		return focused
+	})
+
+	for _, r := range "Naruto" {
+		screen.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	waitUntil(t, 2*time.Second, "library filtered by title to Naruto", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.activeTab == "library" &&
+				ui.libraryTable.GetRowCount() == 2 &&
+				len(ui.filteredLibraryItems) == 1 &&
+				ui.filteredLibraryItems[0].MangaTitle == "Naruto"
+		})
+		return ok
+	})
+
+	// Tab to Show All button and press Enter to restore full list.
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	waitUntil(t, 2*time.Second, "Show All restores full library", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetRowCount() == 3 && ui.librarySearchInput.GetText() == ""
+		})
+		return ok
+	})
+
+	// Focus Library search with '/' and type digits '12' — must NOT switch tabs!
+	screen.InjectKey(tcell.KeyRune, '/', tcell.ModNone)
+	for _, r := range "12" {
+		screen.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	waitUntil(t, 2*time.Second, "digits '12' filter by ID without switching tabs", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.activeTab == "library" &&
+				ui.librarySearchInput.GetText() == "12" &&
+				len(ui.filteredLibraryItems) == 1 &&
+				ui.filteredLibraryItems[0].MangaID == 12
+		})
+		return ok
+	})
+
+	// Cycle F2 to libraryTable, press Enter on the filtered row, and type digits '25'.
+	screen.InjectKey(tcell.KeyF2, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyRune, '2', tcell.ModNone)
+	screen.InjectKey(tcell.KeyRune, '5', tcell.ModNone)
+
+	waitUntil(t, 2*time.Second, "row selection focuses InputField so digits do not switch tabs", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			_, isInput := ui.app.GetFocus().(*tview.InputField)
+			ok = ui.activeTab == "library" && isInput
+		})
+		return ok
+	})
 }

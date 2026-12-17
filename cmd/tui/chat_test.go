@@ -52,16 +52,16 @@ func TestBuildWSURL(t *testing.T) {
 	}
 }
 
-func waitWSCount(t *testing.T, srv *ws.Server, want int) {
+func waitWSCount(t *testing.T, s *ws.Server, want int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if srv.ClientCount() == want {
+		if s.ClientCount() == want {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected %d WS clients, got %d", want, srv.ClientCount())
+	t.Fatalf("expected %d WS clients, got %d", want, s.ClientCount())
 }
 
 func nextWSEvent(t *testing.T, c *WSChatClient) wsChatInbound {
@@ -90,11 +90,11 @@ func TestWSChatClientRoomIsolationAndDisconnect(t *testing.T) {
 	wsServer := ws.NewServer()
 	wsServer.Start()
 	defer wsServer.Stop()
-	wsHandler := handler.NewWSHandler(wsServer, jwtSvc)
+	wsHandler := handler.NewWSHandler(wsServer, jwtSvc, false)
 	r.GET("/ws", wsHandler.HandleUpgrade)
 
-	srv := httptest.NewServer(r)
-	defer srv.Close()
+	s := httptest.NewServer(r)
+	defer s.Close()
 
 	tokAlice, err := jwtSvc.GenerateToken(1, "alice")
 	if err != nil {
@@ -109,9 +109,9 @@ func TestWSChatClientRoomIsolationAndDisconnect(t *testing.T) {
 		t.Fatalf("token charlie: %v", err)
 	}
 
-	urlAlice, _ := buildWSURL(srv.URL, "", tokAlice, "general")
-	urlBob, _ := buildWSURL(srv.URL, "", tokBob, "general")
-	urlCharlie, _ := buildWSURL(srv.URL, "", tokCharlie, "releases")
+	urlAlice, _ := buildWSURL(s.URL, "", tokAlice, "general")
+	urlBob, _ := buildWSURL(s.URL, "", tokBob, "general")
+	urlCharlie, _ := buildWSURL(s.URL, "", tokCharlie, "releases")
 
 	alice, err := DialWSChat(urlAlice)
 	if err != nil {

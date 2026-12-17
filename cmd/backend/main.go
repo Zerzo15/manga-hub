@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -152,8 +153,13 @@ func main() {
 
 	wsServer := ws.NewServer()
 	wsServer.Start()
-	defer wsServer.Stop()
-	wsHandler := handler.NewWSHandler(wsServer, jwtService)
+	defer func() {
+		if !shuttingDown {
+			wsServer.Stop()
+		}
+	}()
+	allowAnyOrigin := strings.EqualFold(os.Getenv("MANGAHUB_ALLOW_ANY_ORIGIN"), "true")
+	wsHandler := handler.NewWSHandler(wsServer, jwtService, allowAnyOrigin)
 	r.GET("/ws", wsHandler.HandleUpgrade)
 
 	r.GET("/api/health", func(c *gin.Context) {
@@ -237,8 +243,8 @@ func main() {
 		fmt.Println("TCP shutdown error:", err)
 	}
 
-	fmt.Println("Stopping WebSocket hub...")
-	wsHub.Stop()
+	fmt.Println("Stopping WebSocket server...")
+	wsServer.Stop()
 
 	fmt.Println("Stopping UDP server...")
 	if err := udpServer.Stop(); err != nil {
