@@ -243,7 +243,7 @@ func main() {
 
 	select {
 	case <-ctx.Done():
-		fmt.Println("Shut down signal received (press Ctrl+C again to force exit)")
+		fmt.Println("Shut down signal received!")
 		stop()
 	case err := <-serverError:
 		fmt.Println("Server error", err)
