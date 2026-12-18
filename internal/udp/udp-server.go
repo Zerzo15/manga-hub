@@ -24,14 +24,19 @@ type ReleaseEvent struct {
 }
 
 type controlMessage struct {
-	Type string `json:"type"`
+	Type  string `json:"type"`
+	Token string `json:"token,omitempty"`
 }
+
+// Authenticator reports whether a subscribe token belongs to a logged-in user.
+type Authenticator func(token string) bool
 
 type Server struct {
 	listenAddr  string
 	mu          sync.RWMutex
 	conn        *net.UDPConn
 	subscribers map[string]*net.UDPAddr
+	authn       Authenticator
 	started     bool
 	stopped     bool
 	quitch      chan struct{}
@@ -54,6 +59,14 @@ func (s *Server) Addr() string {
 		return s.conn.LocalAddr().String()
 	}
 	return s.listenAddr
+}
+
+// SetAuthenticator makes subscribe datagrams require a valid token.
+// When it is nil, anyone may subscribe (used by unit tests).
+func (s *Server) SetAuthenticator(a Authenticator) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.authn = a
 }
 
 func (s *Server) Subscribe(addr *net.UDPAddr) {
@@ -161,6 +174,14 @@ func (s *Server) readLoop(conn *net.UDPConn) {
 
 		switch msg.Type {
 		case "subscribe":
+			s.mu.RLock()
+			authn := s.authn
+			s.mu.RUnlock()
+			if authn != nil && !authn(msg.Token) {
+				// A failed (e.g. expired) subscribe also drops any older registration.
+				s.Unsubscribe(remoteAddr)
+				continue
+			}
 			s.Subscribe(remoteAddr)
 		case "unsubscribe":
 			s.Unsubscribe(remoteAddr)

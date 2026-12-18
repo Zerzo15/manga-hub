@@ -2,8 +2,15 @@ package repo
 
 import (
 	"database/sql"
+	"strings"
+
 	"mangahub/internal/models"
 )
+
+// IsDuplicate reports whether err is a UNIQUE / PRIMARY KEY violation.
+func IsDuplicate(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
 
 type LibraryRepository struct {
 	db *sql.DB

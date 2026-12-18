@@ -18,6 +18,7 @@ type UDPListener struct {
 	events              chan udp.ReleaseEvent
 	done                chan struct{}
 	resubscribeInterval time.Duration
+	subscribeMsg        string
 	writeMu             sync.Mutex
 	closeOnce           sync.Once
 }
@@ -27,8 +28,17 @@ func NewUDPListener(serverAddr string) (*UDPListener, error) {
 	return NewUDPListenerWithInterval(serverAddr, defaultUDPResubscribeInterval)
 }
 
+// NewUDPListenerAuth is like NewUDPListener but sends the JWT with every subscribe datagram.
+func NewUDPListenerAuth(serverAddr, token string) (*UDPListener, error) {
+	return newUDPListener(serverAddr, token, defaultUDPResubscribeInterval)
+}
+
 // NewUDPListenerWithInterval dials the server and re-subscribes on the given interval.
 func NewUDPListenerWithInterval(serverAddr string, interval time.Duration) (*UDPListener, error) {
+	return newUDPListener(serverAddr, "", interval)
+}
+
+func newUDPListener(serverAddr, token string, interval time.Duration) (*UDPListener, error) {
 	if interval <= 0 {
 		interval = defaultUDPResubscribeInterval
 	}
@@ -48,9 +58,15 @@ func NewUDPListenerWithInterval(serverAddr string, interval time.Duration) (*UDP
 		events:              make(chan udp.ReleaseEvent, 16),
 		done:                make(chan struct{}),
 		resubscribeInterval: interval,
+		subscribeMsg:        `{"type":"subscribe"}`,
+	}
+	if token != "" {
+		if b, err := json.Marshal(map[string]string{"type": "subscribe", "token": token}); err == nil {
+			l.subscribeMsg = string(b)
+		}
 	}
 
-	if err := l.sendControl(`{"type":"subscribe"}`); err != nil {
+	if err := l.sendControl(l.subscribeMsg); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("send subscribe: %w", err)
 	}
@@ -77,7 +93,7 @@ func (l *UDPListener) resubscribeLoop() {
 		case <-l.done:
 			return
 		case <-ticker.C:
-			if err := l.sendControl(`{"type":"subscribe"}`); err != nil {
+			if err := l.sendControl(l.subscribeMsg); err != nil {
 				select {
 				case <-l.done:
 					return

@@ -128,6 +128,10 @@ func main() {
 			}
 		}
 	}()
+	udpServer.SetAuthenticator(func(token string) bool {
+		_, err := jwtService.ValidateToken(token)
+		return err == nil
+	})
 	catalogHandler.SetUDPServer(udpServer)
 	fmt.Println("UDP server listening on:", udpServer.Addr())
 	authHandler := handler.NewAuthHandler(userRepo, jwtService)
@@ -147,7 +151,7 @@ func main() {
 		return
 	}
 
-	fmt.Println("Created table!")
+	fmt.Println("Backend schema ready")
 
 	r := gin.Default()
 
@@ -182,8 +186,27 @@ func main() {
 
 		api.GET("/manga", catalogHandler.SearchManga)
 		api.GET("/manga/:id", catalogHandler.GetManga)
-		api.POST("/admin/manga/:id/release", catalogHandler.ReleaseChapter)
 	}
+
+	adminEnv := os.Getenv("ADMIN_USERS")
+	if adminEnv == "" {
+		adminEnv = "admin"
+	}
+	adminUsers := handler.ParseAdminUsers(adminEnv)
+	authHandler.SetReservedUsernames(adminUsers)
+	if adminPassword := os.Getenv("ADMIN_PASSWORD"); adminPassword != "" {
+		created, err := handler.SeedAdmins(userRepo, adminUsers, adminPassword)
+		if err != nil {
+			fmt.Println("Error seeding admin account:", err)
+			return
+		}
+		if len(created) > 0 {
+			fmt.Println("Seeded admin account(s):", created)
+		}
+	} else {
+		fmt.Println("WARNING: ADMIN_PASSWORD is not set; no admin account exists and admin names cannot be registered")
+	}
+	handler.AdminGroup(r, jwtService, adminUsers).POST("/manga/:id/release", catalogHandler.ReleaseChapter)
 
 	httpAddr := os.Getenv("MANGAHUB_HTTP_ADDR")
 	if httpAddr == "" {
@@ -220,7 +243,7 @@ func main() {
 
 	select {
 	case <-ctx.Done():
-		fmt.Println("Shut down signal received (press Ctrl+C again to force exit)")
+		fmt.Println("Shut down signal received!")
 		stop()
 	case err := <-serverError:
 		fmt.Println("Server error", err)

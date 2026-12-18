@@ -3,6 +3,8 @@ package handler
 // controller and service
 import (
 	"net/http"
+	"strings"
+
 
 	"mangahub/internal/auth"
 	"mangahub/internal/models"
@@ -15,6 +17,34 @@ import (
 type AuthHandler struct {
 	userRepo   *repo.UserRepository
 	jwtService *auth.JWTService
+	reserved   map[string]bool
+}
+
+// SetReservedUsernames blocks public registration of these names (the admin accounts).
+func (h *AuthHandler) SetReservedUsernames(names map[string]bool) { h.reserved = names }
+
+// SeedAdmins creates each admin account that does not exist yet, so the name is never
+// claimable through open registration. It returns the names it created.
+func SeedAdmins(userRepo *repo.UserRepository, admins map[string]bool, password string) ([]string, error) {
+	var created []string
+	for name := range admins {
+		exists, err := userRepo.ExistsByName(name)
+		if err != nil {
+			return created, err
+		}
+		if exists {
+			continue
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+		if err != nil {
+			return created, err
+		}
+		if _, err := userRepo.Create(name, string(hash)); err != nil {
+			return created, err
+		}
+		created = append(created, name)
+	}
+	return created, nil
 }
 
 func NewAuthHandler(userRepo *repo.UserRepository, jwtService *auth.JWTService) *AuthHandler {
@@ -28,6 +58,11 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	var req models.AuthRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "username and password is required"})
+		return
+	}
+
+	if h.reserved[strings.ToLower(strings.TrimSpace(req.Username))] {
+		c.JSON(http.StatusConflict, gin.H{"error": "username reserved"})
 		return
 	}
 

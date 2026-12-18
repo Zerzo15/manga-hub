@@ -10,8 +10,10 @@ MangaHub is a Go learning project with a terminal user interface. It has three p
 
 ## Requirements
 
-- Go 1.27.1 or newer (see `go.mod`).
-- macOS or Linux shell. The TUI needs a terminal that supports colors.
+- Go 1.26.10 or newer. The dependencies (gin-contrib/sse, grpc, x/crypto, ...) need Go 1.26,
+  so the `go` line in `go.mod` cannot be lowered to the course's 1.25 without downgrading them.
+  A Go 1.25 toolchain downloads 1.26.10 automatically when `GOTOOLCHAIN=auto` (the default).
+- Windows (PowerShell), macOS or Linux. The TUI needs a terminal that supports colors.
 - No external database. SQLite files are created on first start.
 
 ## Configuration
@@ -19,13 +21,19 @@ MangaHub is a Go learning project with a terminal user interface. It has three p
 Copy `.env.example` to `.env` and change the values you need:
 
 ```
-cp .env.example .env
+cp .env.example .env          # macOS / Linux
+Copy-Item .env.example .env   # Windows PowerShell
 ```
 
 Then set a real `JWT_SECRET` in `.env`.
 
-**Important:** only `cmd/backend` reads `.env`, through godotenv. `cmd/catalog` and `cmd/tui`
-read the process environment only. For those two, export the values in your shell:
+**WebSocket origin check (`MANGAHUB_ALLOW_ANY_ORIGIN`):** Defaults to `false`, which uses
+Gorilla’s same-origin protection. Setting it to `true` disables that check and is intended only
+for local browser/demo testing.
+
+**Important:** `cmd/backend` and `cmd/catalog` load `.env` through godotenv (real environment
+variables win over `.env`). `cmd/tui` reads the process environment only, so export its values
+in your shell:
 
 ```
 export CATALOG_GRPC_ADDR=localhost:9092
@@ -45,25 +53,43 @@ export MANGAHUB_UDP_ADDR=localhost:9091
 
 ## Start order
 
-Start the catalog first. The backend connects to it at startup, so it must be up.
+Start the catalog first for a normal run. The backend does not need it at startup (the gRPC
+client connects lazily). With the catalog down, catalog requests return `503` until it is back.
 
 ```
 # terminal 1 - catalog service
-JWT_SECRET=devtestsecret go run ./cmd/catalog
+go run ./cmd/catalog
 
-# terminal 2 - backend
-JWT_SECRET=devtestsecret go run ./cmd/backend
+# terminal 2 - backend (reads .env; JWT_SECRET is required)
+go run ./cmd/backend
 
 # terminal 3 - TUI
 go run ./cmd/tui
 ```
 
-The catalog prints `gRPC Catalog Service listening on :9092`. The backend prints
-`Starting Gin on :8080`. Check the backend with `curl localhost:8080/api/health`.
+The catalog prints `gRPC Catalog Service listening on <addr>` using the configured
+`CATALOG_GRPC_ADDR` (default `:9092`). The backend prints `Started GIN on :8080`. Check the
+backend with `curl localhost:8080/api/health`.
 
 The TUI starts on a login screen. Use `Register` for a new account, or `Login` for an old one.
 
-Keys inside the TUI: `1` library, `2` catalog, `3` chat, `4` alerts, `5` status, `q` quit.
+Keys inside the TUI: `1` library, `2` catalog, `3` chat, `4` alerts, `5` status, `Ctrl+Q` quit
+(plain `q` is ignored on purpose, so it can be typed in text fields).
+
+## Admin release and demo accounts
+
+`POST /api/admin/manga/:id/release` is limited to the usernames in `ADMIN_USERS`
+(comma separated, default `admin`). Other users get `403`. At startup the backend creates
+each admin account that does not exist, using `ADMIN_PASSWORD`, and registration of those
+names is refused (`409`), so nobody can claim `admin` through open registration. Set
+`ADMIN_PASSWORD` in `.env` (the backend warns if it is missing). Log in as `admin` and call:
+
+```
+curl -X POST localhost:8080/api/admin/manga/1/release -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d "{\"total_chapters\":1200}"
+```
+
+Demo accounts: `admin` (seeded, password from `ADMIN_PASSWORD`). Other users such as
+`alice` and `bob` are created through the TUI Register screen. No other accounts are shipped.
 
 ## Run the catalog service alone
 
@@ -73,14 +99,23 @@ The catalog does not need the backend or a JWT.
 go run ./cmd/catalog
 ```
 
-On the first run it creates `./internal/database/catalog.db`, makes the schema, and seeds
-30 manga. Later runs keep the existing data. Stop it with `Ctrl+C`. It shuts down gracefully.
+On the first run it creates `./internal/database/catalog.db` (override this location with
+`CATALOG_DB_PATH`), makes the schema, and seeds 30 manga. Later runs keep the existing data.
+Stop it with `Ctrl+C`. It shuts down gracefully.
 
 To check the service without a client:
 
 ```
 go test ./internal/catalog -v
 ```
+
+## TCP progress sync protocol
+
+One JSON object per line. The first line from the client is `{"type":"auth","token":"<jwt>","session_id":"..."}`;
+the server answers `auth_ok`. After that the server sends `progress_updated` events only to
+other sessions of the same user. Heartbeat: the server sends `{"type":"ping"}` every 30 seconds,
+the TUI answers `{"type":"pong"}`, and a session silent for 90 seconds is closed and removed
+(OS TCP keepalive is also on).
 
 ## WebSocket chat protocol
 
@@ -89,6 +124,7 @@ go test ./internal/catalog -v
 | Path | `GET /ws` |
 | Token | `?token=<jwt>`. The TUI and a browser cannot set a header on upgrade. |
 | Room | `?room=general`. Optional. Default `general`. |
+| Origin check | `MANGAHUB_ALLOW_ANY_ORIGIN` (default `false`: Gorilla same-origin protection; `true` is only for local browser/demo testing). |
 | Auth failure | HTTP 401 before upgrade. |
 | Bad room | HTTP 400 before upgrade. |
 
@@ -128,7 +164,7 @@ Rules:
 Client to server:
 
 ```
-{"type":"subscribe"}
+{"type":"subscribe","token":"<jwt>"}
 {"type":"unsubscribe"}
 ```
 
@@ -138,7 +174,7 @@ Server to client:
 {"type":"new_chapter","manga_id":"12","chapter":26}
 ```
 
-`manga_id` is a string. `chapter` is a number. Re-send `subscribe` every 30 seconds, because
+The backend ignores a subscribe datagram without a valid JWT. `manga_id` is a string. `chapter` is a number. Re-send `subscribe` every 30 seconds, because
 UDP has no session and the registry lives in memory.
 
 A release goes in one order: gRPC `UpdateChapters` first, UDP broadcast second. No alert is
@@ -147,16 +183,19 @@ sent when the gRPC call fails.
 ## Tests and build
 
 ```
-gofmt -l ./cmd ./internal
+gofmt -l ./cmd ./internal ./proto ./test
 go build ./...
 go vet ./...
 go test ./...
-go test -race ./internal/ws ./internal/udp ./internal/handler
+go test -race ./...
 ```
+
+`-race` needs cgo (a C compiler). On Windows without one, run it in WSL or skip it and say so.
 
 ## Known limits
 
-- The catalog database path is fixed at `./internal/database/catalog.db`.
-- `.env` is read by `cmd/backend` only. Export variables for the other two programs.
+- Redis caching (optional F07) is not implemented.
+- Admin is a username allowlist (`ADMIN_USERS`) with a seeded account, not a database role.
+- The UDP subscriber list is in memory; the TUI re-subscribes every 30 seconds.
 - `/ws` uses plain `ws://`. There is no TLS in this project.
 - The TUI chat keeps the last 200 lines in memory. There is no history on the server.
