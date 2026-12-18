@@ -27,6 +27,10 @@ Copy-Item .env.example .env   # Windows PowerShell
 
 Then set a real `JWT_SECRET` in `.env`.
 
+**WebSocket origin check (`MANGAHUB_ALLOW_ANY_ORIGIN`):** Defaults to `false`, which uses
+Gorilla’s same-origin protection. Setting it to `true` disables that check and is intended only
+for local browser/demo testing.
+
 **Important:** `cmd/backend` and `cmd/catalog` load `.env` through godotenv (real environment
 variables win over `.env`). `cmd/tui` reads the process environment only, so export its values
 in your shell:
@@ -63,8 +67,9 @@ go run ./cmd/backend
 go run ./cmd/tui
 ```
 
-The catalog prints `gRPC Catalog Service listening on :9092`. The backend prints
-`Started GIN on :8080`. Check the backend with `curl localhost:8080/api/health`.
+The catalog prints `gRPC Catalog Service listening on <addr>` using the configured
+`CATALOG_GRPC_ADDR` (default `:9092`). The backend prints `Started GIN on :8080`. Check the
+backend with `curl localhost:8080/api/health`.
 
 The TUI starts on a login screen. Use `Register` for a new account, or `Login` for an old one.
 
@@ -94,8 +99,9 @@ The catalog does not need the backend or a JWT.
 go run ./cmd/catalog
 ```
 
-On the first run it creates `./internal/database/catalog.db`, makes the schema, and seeds
-30 manga. Later runs keep the existing data. Stop it with `Ctrl+C`. It shuts down gracefully.
+On the first run it creates `./internal/database/catalog.db` (override this location with
+`CATALOG_DB_PATH`), makes the schema, and seeds 30 manga. Later runs keep the existing data.
+Stop it with `Ctrl+C`. It shuts down gracefully.
 
 To check the service without a client:
 
@@ -118,6 +124,7 @@ the TUI answers `{"type":"pong"}`, and a session silent for 90 seconds is closed
 | Path | `GET /ws` |
 | Token | `?token=<jwt>`. The TUI and a browser cannot set a header on upgrade. |
 | Room | `?room=general`. Optional. Default `general`. |
+| Origin check | `MANGAHUB_ALLOW_ANY_ORIGIN` (default `false`: Gorilla same-origin protection; `true` is only for local browser/demo testing). |
 | Auth failure | HTTP 401 before upgrade. |
 | Bad room | HTTP 400 before upgrade. |
 
@@ -176,7 +183,7 @@ sent when the gRPC call fails.
 ## Tests and build
 
 ```
-gofmt -l ./cmd ./internal
+gofmt -l ./cmd ./internal ./proto ./test
 go build ./...
 go vet ./...
 go test ./...
@@ -190,8 +197,5 @@ go test -race ./...
 - Redis caching (optional F07) is not implemented.
 - Admin is a username allowlist (`ADMIN_USERS`) with a seeded account, not a database role.
 - The UDP subscriber list is in memory; the TUI re-subscribes every 30 seconds.
-
-- The catalog database path defaults to `./internal/database/catalog.db` (override with `CATALOG_DB_PATH`).
-- `.env` is read by `cmd/backend` and `cmd/catalog`; `cmd/tui` needs exported variables.
 - `/ws` uses plain `ws://`. There is no TLS in this project.
 - The TUI chat keeps the last 200 lines in memory. There is no history on the server.
