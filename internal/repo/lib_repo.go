@@ -79,42 +79,60 @@ func (r *LibraryRepository) ExistsByUserIDAndMangaID(userID, mangaID int64) (boo
 // transactional update to handle multiple query happen at the same time
 // trying to change the data
 func (r *LibraryRepository) UpdateProgress(userID, mangaID int64, chap int) (int, error) {
+	version, _, err := r.UpdateProgressWithStatus(userID, mangaID, chap, "")
+	return version, err
+}
+
+// UpdateProgressWithStatus updates current_chap (and status when non-empty)
+// atomically, returning the new version and resulting status.
+func (r *LibraryRepository) UpdateProgressWithStatus(userID, mangaID int64, chap int, status string) (int, string, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`
-		UPDATE user_library 
-		SET current_chap = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP 
-		WHERE user_id = ? AND manga_id = ?`,
-		chap, userID, mangaID,
-	)
+	var res sql.Result
+	if status != "" {
+		res, err = tx.Exec(`
+			UPDATE user_library 
+			SET current_chap = ?, status = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP 
+			WHERE user_id = ? AND manga_id = ?`,
+			chap, status, userID, mangaID,
+		)
+	} else {
+		res, err = tx.Exec(`
+			UPDATE user_library 
+			SET current_chap = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP 
+			WHERE user_id = ? AND manga_id = ?`,
+			chap, userID, mangaID,
+		)
+	}
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	rowAffected, err := res.RowsAffected()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if rowAffected == 0 {
-		return 0, sql.ErrNoRows
+		return 0, "", sql.ErrNoRows
 	}
 
 	var newVersion int
-	err = tx.QueryRow("SELECT version FROM user_library WHERE user_id = ? AND manga_id = ?", userID, mangaID).
-		Scan(&newVersion)
+	var savedStatus string
+	err = tx.QueryRow("SELECT version, status FROM user_library WHERE user_id = ? AND manga_id = ?", userID, mangaID).
+		Scan(&newVersion, &savedStatus)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	return newVersion, nil
+	return newVersion, savedStatus, nil
 }
 
 func (r *LibraryRepository) DeleteManga(userID, mangaID int64) error {

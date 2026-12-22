@@ -265,6 +265,85 @@ func TestLibraryProgressAndTCPSyncIntegration(t *testing.T) {
 		t.Fatalf("session A should not receive its own update, got %s", scanA.Text())
 	}
 
+	// Updating progress with a new status persists both status and chapter.
+	statusProgBody := []byte(`{"current_chapter":50,"status":"completed"}`)
+	req = httptest.NewRequest(http.MethodPut, "/api/library/1/progress", bytes.NewReader(statusProgBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Session-ID", "tui-session-a")
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on progress+status update, got %d: %s", w.Code, w.Body.String())
+	}
+	var statusResp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("unmarshal progress+status response: %v", err)
+	}
+	if statusResp["status"] != "completed" {
+		t.Fatalf("expected response status='completed', got %v", statusResp["status"])
+	}
+	_ = connB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if !scanB.Scan() {
+		t.Fatalf("expected TCP event on session B for status update: %v", scanB.Err())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/library", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var updatedItems []models.LibraryItem
+	if err := json.Unmarshal(w.Body.Bytes(), &updatedItems); err != nil || len(updatedItems) != 1 || updatedItems[0].Status != "completed" || updatedItems[0].CurrentChapter != 50 {
+		t.Fatalf("expected updated library item completed ch 50, got %+v err=%v", updatedItems, err)
+	}
+
+	// Chapter-only update preserves existing status.
+	chapOnlyBody := []byte(`{"current_chapter":49}`)
+	req = httptest.NewRequest(http.MethodPut, "/api/library/1/progress", bytes.NewReader(chapOnlyBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Session-ID", "tui-session-a")
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on chapter-only update, got %d: %s", w.Code, w.Body.String())
+	}
+	var chapOnlyResp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &chapOnlyResp); err != nil {
+		t.Fatalf("unmarshal chapter-only response: %v", err)
+	}
+	if chapOnlyResp["status"] != "completed" {
+		t.Fatalf("expected preserved status='completed', got %v", chapOnlyResp["status"])
+	}
+	_ = connB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if !scanB.Scan() {
+		t.Fatalf("expected TCP event on session B for chapter-only update: %v", scanB.Err())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/library", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var preservedItems []models.LibraryItem
+	if err := json.Unmarshal(w.Body.Bytes(), &preservedItems); err != nil || len(preservedItems) != 1 || preservedItems[0].Status != "completed" || preservedItems[0].CurrentChapter != 49 {
+		t.Fatalf("expected preserved status 'completed' at ch 49, got %+v err=%v", preservedItems, err)
+	}
+
+	// Invalid status -> 400 and no TCP event.
+	badStatusBody := []byte(`{"current_chapter":50,"status":"invalid-status"}`)
+	req = httptest.NewRequest(http.MethodPut, "/api/library/1/progress", bytes.NewReader(badStatusBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Session-ID", "tui-session-a")
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid status, got %d", w.Code)
+	}
+	_ = connB.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if hasMore := (*bufio.Scanner)(scanB).Scan(); hasMore {
+		t.Fatalf("invalid status should not trigger TCP event, got %s", scanB.Text())
+	}
+
 	// Invalid progress (< 0) -> 400 and no TCP event.
 	negBody := []byte(`{"current_chapter":-1}`)
 	req = httptest.NewRequest(http.MethodPut, "/api/library/1/progress", bytes.NewReader(negBody))

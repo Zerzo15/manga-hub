@@ -51,7 +51,7 @@ func (h *LibraryHandler) AddToLibrary(c *gin.Context) {
 		return
 	}
 
-	if req.Status != "reading" && req.Status != "plan-to-read" && req.Status != "completed" && req.Status != "dropped" {
+	if !models.IsValidLibraryStatus(req.Status) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid library status"})
 		return
 	}
@@ -165,6 +165,11 @@ func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 		return
 	}
 
+	if req.Status != "" && !models.IsValidLibraryStatus(req.Status) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid library status"})
+		return
+	}
+
 	manga, err := h.catalogClient.GetManga(c.Request.Context(), mangaID)
 	if err != nil {
 		writeCatalogError(c, err)
@@ -175,7 +180,7 @@ func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 		return
 	}
 
-	newVersion, err := h.libRepo.UpdateProgress(userID, mangaID, *req.CurrentChapter)
+	newVersion, savedStatus, err := h.libRepo.UpdateProgressWithStatus(userID, mangaID, *req.CurrentChapter, req.Status)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(http.StatusNotFound, gin.H{"error": "manga not found"})
@@ -193,6 +198,7 @@ func (h *LibraryHandler) UpdateProgress(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"message":         "progress updated",
 		"manga_id":        mangaID,
+		"status":          savedStatus,
 		"current_chapter": *req.CurrentChapter,
 		"version":         newVersion,
 	})

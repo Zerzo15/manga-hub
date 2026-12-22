@@ -189,9 +189,10 @@ func (c *APIClient) AddToLibrary(mangaID int64, status string) (models.LibraryIt
 	return res, err
 }
 
-func (c *APIClient) UpdateProgress(mangaID int64, currChap int) (models.LibraryItem, error) {
+func (c *APIClient) UpdateProgress(mangaID int64, currChap int, status string) (models.LibraryItem, error) {
 	body, err := json.Marshal(models.UpdateProgressRequest{
 		CurrentChapter: &currChap,
+		Status:         status,
 	})
 	if err != nil {
 		return models.LibraryItem{}, err
