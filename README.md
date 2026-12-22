@@ -111,6 +111,10 @@ go test ./internal/catalog -v
 
 ## TCP progress sync protocol
 
+`PUT /api/library/:mangaId/progress` requires `current_chapter` and accepts an optional `status`
+(`reading`, `plan-to-read`, `completed`, `dropped`); when `status` is omitted or empty, the
+existing status is kept.
+
 One JSON object per line. The first line from the client is `{"type":"auth","token":"<jwt>","session_id":"..."}`;
 the server answers `auth_ok`. After that the server sends `progress_updated` events only to
 other sessions of the same user. Heartbeat: the server sends `{"type":"ping"}` every 30 seconds,

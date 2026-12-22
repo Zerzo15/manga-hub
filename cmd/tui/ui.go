@@ -16,8 +16,6 @@ import (
 	"github.com/rivo/tview"
 )
 
-var libraryStatusOptions = []string{"reading", "plan-to-read", "completed", "dropped"}
-
 type TUI struct {
 	app                  *tview.Application
 	client               *APIClient
@@ -57,6 +55,7 @@ type TUI struct {
 	catalogTable         *tview.Table
 	catalogDetail        *tview.TextView
 	librarySearchInput   *tview.InputField
+	syncLibraryForm      func(row int)
 	searchInput          *tview.InputField
 	statusView           *tview.TextView
 	libraryItems         []models.LibraryItem
@@ -458,13 +457,31 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 		})
 	librarySearchForm.SetBorder(true).SetTitle(" Search Library (Title / ID) - [F2] Focus | [/] Search ")
 
-	statusStr := libraryStatusOptions[0]
+	statusStr := models.LibraryStatuses[0]
+	statusDirty := false
+	programmaticFormUpdate := false
 	mangaIDField := tview.NewInputField().SetLabel("Manga ID").SetFieldWidth(12)
+	mangaIDField.SetChangedFunc(func(_ string) {
+		if !programmaticFormUpdate {
+			statusDirty = false
+		}
+	})
+	statusDropDown := tview.NewDropDown().
+		SetLabel("Status").
+		SetOptions(models.LibraryStatuses, func(option string, _ int) {
+			statusStr = option
+			if !programmaticFormUpdate {
+				statusDirty = true
+			}
+		})
+	programmaticFormUpdate = true
+	statusDropDown.SetCurrentOption(0)
+	programmaticFormUpdate = false
 	chapField := tview.NewInputField().SetLabel("Chapter").SetFieldWidth(12)
 
 	actionForm := tview.NewForm().
 		AddFormItem(mangaIDField).
-		AddDropDown("Status", libraryStatusOptions, 0, func(option string, _ int) { statusStr = option }).
+		AddFormItem(statusDropDown).
 		AddFormItem(chapField).
 		AddButton("Add Manga", func() {
 			mID, err := strconv.ParseInt(strings.TrimSpace(mangaIDField.GetText()), 10, 64)
@@ -493,12 +510,21 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 				ui.mainStatusBar.SetText(" [red]Enter a valid non-negative Chapter")
 				return
 			}
+			status := ""
+			if statusDirty {
+				status = statusStr
+			}
 			go func() {
-				if _, err := ui.client.UpdateProgress(mID, chap); err != nil {
+				updated, err := ui.client.UpdateProgress(mID, chap, status)
+				if err != nil {
 					ui.setStatus("[red]" + err.Error())
 					return
 				}
-				ui.setStatus(fmt.Sprintf("[green]Updated Manga #%d to Chapter %d", mID, chap))
+				if updated.Status != "" {
+					ui.setStatus(fmt.Sprintf("[green]Updated Manga #%d to Chapter %d (%s)", mID, chap, updated.Status))
+				} else {
+					ui.setStatus(fmt.Sprintf("[green]Updated Manga #%d to Chapter %d", mID, chap))
+				}
 				ui.refreshLibrary()
 			}()
 		}).
@@ -526,9 +552,25 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 			return false
 		}
 		item := ui.filteredLibraryItems[idx]
+		programmaticFormUpdate = true
+		defer func() { programmaticFormUpdate = false }()
 		mangaIDField.SetText(strconv.FormatInt(item.MangaID, 10))
 		chapField.SetText(strconv.Itoa(item.CurrentChapter))
+		for i, opt := range models.LibraryStatuses {
+			if opt == item.Status {
+				statusDropDown.SetCurrentOption(i)
+				statusStr = opt
+				break
+			}
+		}
+		statusDirty = false
 		return true
+	}
+
+	ui.syncLibraryForm = func(row int) {
+		if !actionForm.HasFocus() {
+			populateFormFromRow(row)
+		}
 	}
 
 	ui.libraryTable.SetSelectionChangedFunc(func(row, _ int) {
@@ -628,9 +670,9 @@ func (ui *TUI) buildCatalogScreen() tview.Primitive {
 		})
 	searchForm.SetBorder(true).SetTitle(" Search Catalog (Title / Author / Genre) ")
 
-	selectedStatus := libraryStatusOptions[0]
+	selectedStatus := models.LibraryStatuses[0]
 	catalogActionForm := tview.NewForm().
-		AddDropDown("Status", libraryStatusOptions, 0, func(option string, _ int) {
+		AddDropDown("Status", models.LibraryStatuses, 0, func(option string, _ int) {
 			selectedStatus = option
 		}).
 		AddButton("Add to Library", func() {
@@ -893,6 +935,9 @@ func (ui *TUI) renderLibraryTable() {
 	}
 	if len(ui.filteredLibraryItems) > 0 {
 		ui.libraryTable.Select(1, 0)
+		if ui.syncLibraryForm != nil {
+			ui.syncLibraryForm(1)
+		}
 	}
 }
 

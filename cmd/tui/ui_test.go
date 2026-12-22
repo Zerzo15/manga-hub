@@ -629,3 +629,184 @@ func TestTUILibrarySearchFiltersByTitleAndIDWithoutSwitchingTabs(t *testing.T) {
 		return ok
 	})
 }
+
+func TestTUILibraryUpdateChapterSendsSelectedStatus(t *testing.T) {
+	var curStatus atomic.Value
+	curStatus.Store("reading")
+	var curChap atomic.Int32
+	curChap.Store(42)
+
+	gotCh := make(chan struct {
+		Chapter int    `json:"current_chapter"`
+		Status  string `json:"status"`
+	}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/library" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"manga_id":        1,
+					"manga_title":     "One Piece",
+					"status":          curStatus.Load().(string),
+					"current_chapter": int(curChap.Load()),
+					"version":         3,
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/api/library/1/progress" && r.Method == http.MethodPut {
+			var payload struct {
+				Chapter int    `json:"current_chapter"`
+				Status  string `json:"status"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			if payload.Status != "" {
+				curStatus.Store(payload.Status)
+			}
+			curChap.Store(int32(payload.Chapter))
+			gotCh <- payload
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"manga_id":        1,
+				"status":          curStatus.Load().(string),
+				"current_chapter": payload.Chapter,
+				"version":         4,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{})
+	}))
+	defer srv.Close()
+
+	ui, screen, done := startSimulatedTUI(t, srv.URL)
+	defer func() {
+		ui.quit()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+
+	screen.InjectKey(tcell.KeyRune, '1', tcell.ModNone)
+	waitUntil(t, 2*time.Second, "library loaded", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetRowCount() == 2
+		})
+		return ok
+	})
+
+	// Focus actionForm -> Status dropdown (index 1), change from reading (0) to completed (2).
+	screen.InjectKey(tcell.KeyF2, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Status dropdown
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone) // open dropdown
+	screen.InjectKey(tcell.KeyDown, 0, tcell.ModNone)  // plan-to-read
+	screen.InjectKey(tcell.KeyDown, 0, tcell.ModNone)  // completed
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone) // confirm completed
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Chapter field
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Add Manga button
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Update Chapter button
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone) // submit
+
+	select {
+	case got := <-gotCh:
+		if got.Chapter != 42 || got.Status != "completed" {
+			t.Fatalf("expected PUT {chapter:42, status:completed}, got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Update Chapter PUT request")
+	}
+
+	waitUntil(t, 2*time.Second, "library table refreshes with completed status", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			if ui.libraryTable.GetRowCount() >= 2 {
+				ok = ui.libraryTable.GetCell(1, 2).Text == "completed"
+			}
+		})
+		return ok
+	})
+}
+
+func TestTUILibraryManualEntryAndRowSwitchPreserveStatus(t *testing.T) {
+	gotCh := make(chan struct {
+		Path    string
+		Chapter int
+		Status  string
+	}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/library" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"manga_id":        1,
+					"manga_title":     "One Piece",
+					"status":          "completed",
+					"current_chapter": 100,
+					"version":         2,
+				},
+			})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/library/") && r.Method == http.MethodPut {
+			var payload struct {
+				Chapter int    `json:"current_chapter"`
+				Status  string `json:"status"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			gotCh <- struct {
+				Path    string
+				Chapter int
+				Status  string
+			}{Path: r.URL.Path, Chapter: payload.Chapter, Status: payload.Status}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"manga_id":        2,
+				"status":          "dropped",
+				"current_chapter": payload.Chapter,
+				"version":         3,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{})
+	}))
+	defer srv.Close()
+
+	ui, screen, done := startSimulatedTUI(t, srv.URL)
+	defer func() {
+		ui.quit()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+
+	// Load library with row 1 = completed, then switch Manga ID manually to 2 without changing Status.
+	screen.InjectKey(tcell.KeyRune, '1', tcell.ModNone)
+	waitUntil(t, 2*time.Second, "library loaded with completed row", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetRowCount() == 2
+		})
+		return ok
+	})
+
+	// F2 -> actionForm (Manga ID field). Select/replace with '2' by backspacing and typing.
+	screen.InjectKey(tcell.KeyF2, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyBackspace2, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyRune, '2', tcell.ModNone)
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Status dropdown (untouched)
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Chapter field
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Add Manga button
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone)   // Update Chapter button
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone) // submit
+
+	select {
+	case got := <-gotCh:
+		if got.Path != "/api/library/2/progress" || got.Chapter != 100 || got.Status != "" {
+			t.Fatalf("expected PUT /api/library/2/progress with empty status, got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for manual Update Chapter PUT request")
+	}
+}
