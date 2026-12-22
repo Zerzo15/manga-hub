@@ -459,11 +459,13 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 
 	statusStr := models.LibraryStatuses[0]
 	statusDirty := false
+	chapDirty := false
 	programmaticFormUpdate := false
 	mangaIDField := tview.NewInputField().SetLabel("Manga ID").SetFieldWidth(12)
 	mangaIDField.SetChangedFunc(func(_ string) {
 		if !programmaticFormUpdate {
 			statusDirty = false
+			chapDirty = false
 		}
 	})
 	statusDropDown := tview.NewDropDown().
@@ -478,6 +480,11 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 	statusDropDown.SetCurrentOption(0)
 	programmaticFormUpdate = false
 	chapField := tview.NewInputField().SetLabel("Chapter").SetFieldWidth(12)
+	chapField.SetChangedFunc(func(_ string) {
+		if !programmaticFormUpdate {
+			chapDirty = true
+		}
+	})
 
 	actionForm := tview.NewForm().
 		AddFormItem(mangaIDField).
@@ -505,14 +512,36 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 				ui.mainStatusBar.SetText(" [red]Enter a valid numeric Manga ID")
 				return
 			}
-			chap, err := strconv.Atoi(strings.TrimSpace(chapField.GetText()))
-			if err != nil || chap < 0 {
-				ui.mainStatusBar.SetText(" [red]Enter a valid non-negative Chapter")
-				return
-			}
+			rawChap := strings.TrimSpace(chapField.GetText())
+			existingItem, hasExisting := ui.findLibraryItem(mID)
 			status := ""
 			if statusDirty {
 				status = statusStr
+			}
+
+			var chap int
+			if rawChap == "" {
+				if !hasExisting {
+					ui.mainStatusBar.SetText(" [red]Enter a valid non-negative Chapter")
+					return
+				}
+				if statusDirty {
+					chap = existingItem.CurrentChapter
+				} else {
+					chap = existingItem.CurrentChapter + 1
+				}
+			} else {
+				parsed, err := strconv.Atoi(rawChap)
+				if err != nil || parsed < 0 {
+					ui.mainStatusBar.SetText(" [red]Enter a valid non-negative Chapter")
+					return
+				}
+				chap = parsed
+				// Pressing Update Chapter with neither a new chapter nor a new status
+				// increments the manga's current chapter by 1 instead of only bumping version.
+				if !chapDirty && !statusDirty && hasExisting && chap == existingItem.CurrentChapter {
+					chap = existingItem.CurrentChapter + 1
+				}
 			}
 			go func() {
 				updated, err := ui.client.UpdateProgress(mID, chap, status)
@@ -520,11 +549,20 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 					ui.setStatus("[red]" + err.Error())
 					return
 				}
-				if updated.Status != "" {
-					ui.setStatus(fmt.Sprintf("[green]Updated Manga #%d to Chapter %d (%s)", mID, chap, updated.Status))
-				} else {
-					ui.setStatus(fmt.Sprintf("[green]Updated Manga #%d to Chapter %d", mID, chap))
-				}
+				ui.queueUpdateDraw(func() {
+					if strings.TrimSpace(mangaIDField.GetText()) == strconv.FormatInt(mID, 10) &&
+						strings.TrimSpace(chapField.GetText()) == rawChap {
+						programmaticFormUpdate = true
+						chapField.SetText(strconv.Itoa(chap))
+						programmaticFormUpdate = false
+						chapDirty = false
+					}
+					if updated.Status != "" {
+						ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Updated Manga #%d to Chapter %d (%s)", mID, chap, updated.Status))
+					} else {
+						ui.mainStatusBar.SetText(fmt.Sprintf(" [green]Updated Manga #%d to Chapter %d", mID, chap))
+					}
+				})
 				ui.refreshLibrary()
 			}()
 		}).
@@ -564,6 +602,7 @@ func (ui *TUI) buildLibraryScreen() tview.Primitive {
 			}
 		}
 		statusDirty = false
+		chapDirty = false
 		return true
 	}
 
@@ -939,6 +978,15 @@ func (ui *TUI) renderLibraryTable() {
 			ui.syncLibraryForm(1)
 		}
 	}
+}
+
+func (ui *TUI) findLibraryItem(mangaID int64) (models.LibraryItem, bool) {
+	for _, item := range ui.libraryItems {
+		if item.MangaID == mangaID {
+			return item, true
+		}
+	}
+	return models.LibraryItem{}, false
 }
 
 func (ui *TUI) refreshLibrary() {

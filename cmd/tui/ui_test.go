@@ -810,3 +810,130 @@ func TestTUILibraryManualEntryAndRowSwitchPreserveStatus(t *testing.T) {
 		t.Fatal("timed out waiting for manual Update Chapter PUT request")
 	}
 }
+
+func TestTUILibraryUpdateChapterWithoutNewValueIncrementsChapter(t *testing.T) {
+	var curChap atomic.Int32
+	curChap.Store(42)
+	var curVer atomic.Int32
+	curVer.Store(3)
+
+	gotCh := make(chan struct {
+		Chapter int    `json:"current_chapter"`
+		Status  string `json:"status"`
+	}, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/library" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"manga_id":        1,
+					"manga_title":     "One Piece",
+					"status":          "reading",
+					"current_chapter": int(curChap.Load()),
+					"version":         int(curVer.Load()),
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/api/library/1/progress" && r.Method == http.MethodPut {
+			var payload struct {
+				Chapter int    `json:"current_chapter"`
+				Status  string `json:"status"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			curChap.Store(int32(payload.Chapter))
+			ver := curVer.Add(1)
+			gotCh <- payload
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"manga_id":        1,
+				"status":          "reading",
+				"current_chapter": payload.Chapter,
+				"version":         int(ver),
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{})
+	}))
+	defer srv.Close()
+
+	ui, screen, done := startSimulatedTUI(t, srv.URL)
+	defer func() {
+		ui.quit()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+
+	screen.InjectKey(tcell.KeyRune, '1', tcell.ModNone)
+	waitUntil(t, 2*time.Second, "library loaded at chapter 42", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetRowCount() == 2 && ui.libraryTable.GetCell(1, 3).Text == "42"
+		})
+		return ok
+	})
+
+	// Tab to Update Chapter button without changing Chapter or Status.
+	screen.InjectKey(tcell.KeyF2, 0, tcell.ModNone)  // Manga ID
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone) // Status
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone) // Chapter
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone) // Add Manga
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone) // Update Chapter
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+
+	select {
+	case got := <-gotCh:
+		if got.Chapter != 43 || got.Status != "" {
+			t.Fatalf("first click expected chapter=43 status='', got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first Update Chapter PUT")
+	}
+
+	waitUntil(t, 2*time.Second, "library refreshed to chapter 43", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetCell(1, 3).Text == "43"
+		})
+		return ok
+	})
+
+	// Clicking Update Chapter again immediately bumps 43 -> 44.
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	select {
+	case got := <-gotCh:
+		if got.Chapter != 44 || got.Status != "" {
+			t.Fatalf("second click expected chapter=44 status='', got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second Update Chapter PUT")
+	}
+
+	waitUntil(t, 2*time.Second, "library refreshed to chapter 44", func() bool {
+		var ok bool
+		ui.app.QueueUpdate(func() {
+			ok = ui.libraryTable.GetCell(1, 3).Text == "44"
+		})
+		return ok
+	})
+
+	// Clearing Chapter field and clicking Update Chapter bumps 44 -> 45.
+	screen.InjectKey(tcell.KeyBacktab, 0, tcell.ModNone) // Add Manga
+	screen.InjectKey(tcell.KeyBacktab, 0, tcell.ModNone) // Chapter
+	screen.InjectKey(tcell.KeyBackspace2, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyBackspace2, 0, tcell.ModNone)
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone) // Add Manga
+	screen.InjectKey(tcell.KeyTab, 0, tcell.ModNone) // Update Chapter
+	screen.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+
+	select {
+	case got := <-gotCh:
+		if got.Chapter != 45 || got.Status != "" {
+			t.Fatalf("blank chapter expected chapter=45 status='', got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for blank Chapter PUT")
+	}
+}
